@@ -97,7 +97,7 @@ WIP. Will be updated once the project is finished.
 
 ```bash
 # Clone repository
-git clone https://github.com/yourusername/RFID-VWC-Estimator-Bayesian-ML.git
+git clone https://github.com/nmb735/RFID-VWC-Estimator-Bayesian-ML.git
 cd RFID-VWC-Estimator-Bayesian-ML
 
 # (Optional) Create a virtual environment
