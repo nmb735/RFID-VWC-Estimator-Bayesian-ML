@@ -136,6 +136,8 @@ dnsmasq \
     echo "    You can inspect logs with: journalctl -u dnsmasq (if running as a service)."
   }
 
+mosquitto_pub -t rfid/c -h localhost -p "${DESIRED_PORT}" -m '{"command": "start", "command_id" : "123", "payload": {"doNotPersistState": true}}'
+
 #    ---------------------- Activate Environment & End ----------------------    #
 # Reactivate the environment (useful if the user runs this script and keeps the  #
 # shell open).                                                                    #
