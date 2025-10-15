@@ -22,8 +22,7 @@ from textual.app import App, ComposeResult                     # Textual library
 from textual.containers import Horizontal, VerticalGroup, HorizontalGroup, Right  # Layout containers for UI elements.                #
 from textual.widgets import Button, Input, Log, Label, Collapsible, ListItem, Footer  # UI widgets for user interaction.              #
                                                                                                                                       #
-import src.reader as reader                                    # Custom module for RFID reader functionality.                         #
-from arduino_serial.main import main as arduino_main           # Module for communicating with Arduino (moisture sensor).             #
+import reader as reader                                    # Custom module for RFID reader functionality.                         #
 # =================================================================================================================================== #
 
 
@@ -250,6 +249,7 @@ class NumberInput(VerticalGroup):
         self.remaining -= 0.1
         self.value_str = self.remaining
 
+    # WARNING: THIS PART IS CHANGED FROM THE ORIGINAL TEXTUAL INPUT CLASS
     def sanitized_input(self):
         """
         Clean and validate user input to ensure it's a valid number within range.
@@ -397,7 +397,7 @@ class ReaderApp(App):
         self.batch, self.inputs = {}, [
             # Define all input parameters with default values and constraints
             {'title': 'Depth (m)', 'id': 'depth', 'default': self.state['depth'], 'step': .01},
-            {'title': 'Offset X', 'id': 'pos_x', 'default': self.state['pos_x'], 'step': .01},
+            #{'title': 'Offset X', 'id': 'pos_x', 'default': self.state['pos_x'], 'step': .01},
             {'title': 'Height (m)', 'id': 'pos_y', 'default': self.state['pos_y'], 'step': .01},
             # Commented inputs can be uncommented to add more parameters
             # {'title': 'Offset Z', 'id': 'pos_z', 'default': self.state['pos_z'], 'step': .01},
@@ -540,7 +540,7 @@ class ReaderApp(App):
 
 # =================================================================================================================================== #
 # ---------------------------------------------------------- MAIN FUNCTION ---------------------------------------------------------- #
-def main(server_port = 18300, server_ip = '10.0.0.1', moist_thread: bool = True):
+def main(server_port = 18300, server_ip = '10.0.0.1'):
     """
     Main function to run the RFID reader control application.
     
@@ -562,18 +562,6 @@ def main(server_port = 18300, server_ip = '10.0.0.1', moist_thread: bool = True)
              'power': 27.0, 'power2': 27.0, 'tag': reader.TAGS[2], 'obs': reader.OBSTACLES[8], 'cmd': 'init', 'cmd_issued': 0,
              'path': filepath, 'file': f'{filepath}/dump_{datetime.date.today().__str__()}.csv'}
     reader.validate_filename(state['file'])
-    
-    # Set up Arduino serial communication for moisture sensor if enabled
-    if moist_thread:
-        try:
-            # Ensure Arduino port is readable
-            acc = os.stat('/dev/ttyACM0')
-            if (acc.st_mode & 0o666) != 0o666:  # Change permission if needed
-                subprocess.call(['sudo', 'chmod', 'a+rw', '/dev/ttyACM0'])
-            arduino = Thread(target=arduino_main, args=('/dev/ttyACM0', filepath))
-            arduino.daemon = True
-        except (FileNotFoundError, PermissionError) as e:
-            moist_thread = False
 
     # Set up MQTT client for communication with RFID reader
     mqttc = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
@@ -586,10 +574,6 @@ def main(server_port = 18300, server_ip = '10.0.0.1', moist_thread: bool = True)
     mqttc.publish('rfid/c', b'{"command": "start", "command_id": "123", "payload": {"doNotPersistState": true}}')
     
     try:
-        # Start the moisture sensor thread if enabled
-        if moist_thread:
-            arduino.start()
-        
         # Start the MQTT client loop
         mqttc.loop_start()
         
@@ -614,5 +598,5 @@ def main(server_port = 18300, server_ip = '10.0.0.1', moist_thread: bool = True)
 # =================================================================================================================================== #
 # ---------------------------------------------------------- ENTRY POINT ------------------------------------------------------------ #
 if __name__ == '__main__':
-    main(server_port = 18300, server_ip = 'localhost')  # Run with local MQTT broker
+    main(server_port = 18300, server_ip = '158.109.72.109')  # Run with local MQTT broker
 # =================================================================================================================================== #
