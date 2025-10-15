@@ -33,7 +33,9 @@ fi
 echo "[i] Checking time synchronization..."
 if ! timedatectl show | grep -q 'NTPSynchronized=yes'; then
   echo "[!] NTP not synchronized."
-  DAT="$(date)"                       # Current date/time shown as a hint.       
+  # Get ISO 8601-like format: YYYY-MM-DD HH:MM:SS
+DAT="$(date '+%Y-%m-%d %H:%M:%S')"
+                      # Current date/time shown as a hint.       
   read -r -p "Enter the correct time (press Enter to keep [$DAT]): " CORRECT_TIME
   CORRECT_TIME=${CORRECT_TIME:-$DAT}  # Default to current time if empty.        
   timedatectl set-ntp false           # Temporarily disable NTP to set time.     
