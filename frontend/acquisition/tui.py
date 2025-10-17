@@ -22,8 +22,7 @@ from textual.app import App, ComposeResult                     # Textual library
 from textual.containers import Horizontal, VerticalGroup, HorizontalGroup, Right  # Layout containers for UI elements.                #
 from textual.widgets import Button, Input, Log, Label, Collapsible, ListItem, Footer  # UI widgets for user interaction.              #
                                                                                                                                       #
-import src.reader as reader                                    # Custom module for RFID reader functionality.                         #
-from arduino_serial.main import main as arduino_main           # Module for communicating with Arduino (moisture sensor).             #
+import reader as reader                                    # Custom module for RFID reader functionality.                         #
 # =================================================================================================================================== #
 
 
@@ -250,6 +249,7 @@ class NumberInput(VerticalGroup):
         self.remaining -= 0.1
         self.value_str = self.remaining
 
+    # WARNING: THIS PART IS CHANGED FROM THE ORIGINAL TEXTUAL INPUT CLASS
     def sanitized_input(self):
         """
         Clean and validate user input to ensure it's a valid number within range.
@@ -397,7 +397,7 @@ class ReaderApp(App):
         self.batch, self.inputs = {}, [
             # Define all input parameters with default values and constraints
             {'title': 'Depth (m)', 'id': 'depth', 'default': self.state['depth'], 'step': .01},
-            {'title': 'Offset X', 'id': 'pos_x', 'default': self.state['pos_x'], 'step': .01},
+            #{'title': 'Offset X', 'id': 'pos_x', 'default': self.state['pos_x'], 'step': .01},
             {'title': 'Height (m)', 'id': 'pos_y', 'default': self.state['pos_y'], 'step': .01},
             # Commented inputs can be uncommented to add more parameters
             # {'title': 'Offset Z', 'id': 'pos_z', 'default': self.state['pos_z'], 'step': .01},
@@ -409,9 +409,9 @@ class ReaderApp(App):
             # {'title': 'Angle tZ', 'id': 'angle_tz', 'default': self.state['angle_tz'], 'inf': -180, 'sup': 180, 'step': 1},
             {'title': 'Moisture', 'id': 'moist', 'default': self.state['moist'], 'inf': 0., 'sup': 1., 'step': .01},
             {'title': 'Tag', 'id': 'tag', 'default': reader.TAGS.index(self.state['tag']), 'options': reader.TAGS},
-            {'title': 'Power (dBm)', 'id': 'power', 'default': self.state['power'], 'inf': 10., 'sup': 29.2, 'step': .1, 'auto': True},
+            {'title': 'Power [1] (dBm)', 'id': 'power', 'default': self.state['power'], 'inf': 10., 'sup': 29.2, 'step': .1, 'auto': True},
             {'title': 'Obstacle', 'id': 'obs', 'default': reader.OBSTACLES.index(self.state['obs']), 'options': reader.OBSTACLES},
-            {'title': 'Pow_2 (dBm)', 'id': 'power2', 'default': self.state['power2'], 'inf': 10., 'sup': 29.2, 'step': .1},
+            {'title': 'Power [2] (dBm)', 'id': 'power2', 'default': self.state['power2'], 'inf': 10., 'sup': 29.2, 'step': .1, 'auto': True},
         ]
         
         # Configure batch measurement parameters if provided
@@ -422,7 +422,7 @@ class ReaderApp(App):
                     inp['options'] = self.batch[inp['id']]
                     inp['default'] = 0
             # Parameters that will be automatically swept in batch mode
-            self.annoying = ['depth', 'moist', 'pos_y', 'obs', 'tag', 'power']
+            self.annoying = ['depth', 'moist', 'pos_y', 'obs', 'tag']
             self.annoying = [x for x in self.annoying if x in self.batch]
             self.batch_counter = GrayCounter([len(batch[x]) for x in self.annoying])
         else:
@@ -434,9 +434,11 @@ class ReaderApp(App):
         Automatically steps through all power levels, performing a measurement at each.
         """
         sel_power: NumberInput = self.query_one(f'#power')
+        sel_power2: NumberInput = self.query_one(f'#power2')
         if sel_power.auto and sel_power.options is not None:
             for i, op in enumerate(sel_power.options):
                 sel_power.value_str = i
+                sel_power2.value_str = i
                 self.timer.value = self.timer.value_def
                 self.timer.remaining = self.timer.value_def
                 self.action_start_measurement()
@@ -540,7 +542,7 @@ class ReaderApp(App):
 
 # =================================================================================================================================== #
 # ---------------------------------------------------------- MAIN FUNCTION ---------------------------------------------------------- #
-def main(server_port = 18300, server_ip = '10.0.0.1', moist_thread: bool = True):
+def main(server_port = 18300, server_ip = '10.0.0.1'):
     """
     Main function to run the RFID reader control application.
     
@@ -562,18 +564,6 @@ def main(server_port = 18300, server_ip = '10.0.0.1', moist_thread: bool = True)
              'power': 27.0, 'power2': 27.0, 'tag': reader.TAGS[2], 'obs': reader.OBSTACLES[8], 'cmd': 'init', 'cmd_issued': 0,
              'path': filepath, 'file': f'{filepath}/dump_{datetime.date.today().__str__()}.csv'}
     reader.validate_filename(state['file'])
-    
-    # Set up Arduino serial communication for moisture sensor if enabled
-    if moist_thread:
-        try:
-            # Ensure Arduino port is readable
-            acc = os.stat('/dev/ttyACM0')
-            if (acc.st_mode & 0o666) != 0o666:  # Change permission if needed
-                subprocess.call(['sudo', 'chmod', 'a+rw', '/dev/ttyACM0'])
-            arduino = Thread(target=arduino_main, args=('/dev/ttyACM0', filepath))
-            arduino.daemon = True
-        except (FileNotFoundError, PermissionError) as e:
-            moist_thread = False
 
     # Set up MQTT client for communication with RFID reader
     mqttc = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
@@ -586,18 +576,15 @@ def main(server_port = 18300, server_ip = '10.0.0.1', moist_thread: bool = True)
     mqttc.publish('rfid/c', b'{"command": "start", "command_id": "123", "payload": {"doNotPersistState": true}}')
     
     try:
-        # Start the moisture sensor thread if enabled
-        if moist_thread:
-            arduino.start()
-        
         # Start the MQTT client loop
         mqttc.loop_start()
         
         # Create and run the application with batch measurement configuration
         app = ReaderApp(mqttc, state, batch={
-            'pos_y': [1.70 - x/100 for x in range(0, 151, 5)],  # Height values to sweep from 1.70m to 0.20m
+            #'pos_y': [1.70 - x/100 for x in range(0, 151, 5)],  # Height values to sweep from 1.70m to 0.20m
             # Uncomment to enable other parameter sweeps
-            # 'power': [x for x in range(10, 30)],
+            'power': [x for x in range(10, 30)],
+            'power2': [x for x in range(10, 30)],
             # 'obs': [reader.OBSTACLES[x] for x in [0, 3, 7]], 'tag': [reader.TAGS[x] for x in [2]],
         })
         reply = app.run()
@@ -614,5 +601,5 @@ def main(server_port = 18300, server_ip = '10.0.0.1', moist_thread: bool = True)
 # =================================================================================================================================== #
 # ---------------------------------------------------------- ENTRY POINT ------------------------------------------------------------ #
 if __name__ == '__main__':
-    main(server_port = 18300, server_ip = 'localhost')  # Run with local MQTT broker
+    main(server_port = 18300, server_ip = '158.109.72.109')  # Run with local MQTT broker
 # =================================================================================================================================== #
