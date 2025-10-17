@@ -97,8 +97,41 @@ fi
 echo "[i] Starting Mosquitto with config: $CONFIG_FILE"
 # Kill any previous mosquitto (only ones we started) to avoid port conflicts.
 pkill -f "mosquitto -c" 2>/dev/null || true
-mosquitto -c "$CONFIG_FILE" -d
-echo "[✓] Mosquitto running on port ${DESIRED_PORT}"
+# Add a delay and verification step
+echo "[i] Waiting for Mosquitto to initialize..."
+sleep 5
+# Check if Mosquitto is running
+if ! pgrep -f "mosquitto -c $CONFIG_FILE" > /dev/null; then
+  echo "[!] Error: Mosquitto failed to start. Trying to restart..."
+  mosquitto -c "$CONFIG_FILE" -v -d
+  sleep 2
+fi
+
+# Check if the port is available
+if netstat -tuln | grep -q ":${DESIRED_PORT}"; then
+  echo "[✓] Mosquitto running on port ${DESIRED_PORT}"
+else
+  echo "[!] Warning: Port ${DESIRED_PORT} doesn't appear to be open."
+  echo "[i] Checking for port conflicts..."
+  netstat -tuln | grep ":${DESIRED_PORT}" || echo "No conflicts found"
+fi
+
+# Add retry logic for the mosquitto_pub command
+echo "[i] Sending initial command to RFID reader..."
+MAX_RETRIES=3
+for i in $(seq 1 $MAX_RETRIES); do
+  if mosquitto_pub -t rfid/c -h localhost -p "${DESIRED_PORT}" -m '{"command": "start", "command_id": "123", "payload": {"doNotPersistState": true}}'; then
+    echo "[✓] Command sent successfully!"
+    break
+  else
+    echo "[!] Attempt $i failed. Retrying in 2 seconds..."
+    sleep 2
+    if [ $i -eq $MAX_RETRIES ]; then
+      echo "[!] Failed to connect to MQTT broker after $MAX_RETRIES attempts."
+      echo "    You can continue setup and try manually with: mosquitto_pub -t rfid/c -h localhost -p ${DESIRED_PORT} -m '{\"command\": \"start\"}'"
+    fi
+  fi
+done
 
 #    -------------------------- Set Up Permissions --------------------------    #
 # Give ownership of the CURRENT repository directory to the invoking user.       #
@@ -138,7 +171,13 @@ dnsmasq \
     echo "    You can inspect logs with: journalctl -u dnsmasq (if running as a service)."
   }
 
-mosquitto_pub -t rfid/c -h localhost -p "${DESIRED_PORT}" -m '{"command": "start", "command_id" : "123", "payload": {"doNotPersistState": true}}'
+echo "[i] Final verification of MQTT connectivity..."
+if mosquitto_pub -t rfid/c -h localhost -p "${DESIRED_PORT}" -m '{"command": "start", "command_id" : "123", "payload": {"doNotPersistState": true}}'; then
+  echo "[✓] MQTT communication verified!"
+else
+  echo "[!] Warning: Final MQTT verification failed. The system might not be fully operational."
+  echo "    You can manually check with: mosquitto_pub -t rfid/c -h localhost -p ${DESIRED_PORT} -m '{\"command\": \"start\"}'"
+fi
 
 #    ---------------------- Activate Environment & End ----------------------    #
 # Reactivate the environment (useful if the user runs this script and keeps the  #
