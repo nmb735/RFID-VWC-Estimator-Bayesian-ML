@@ -442,7 +442,9 @@ class ReaderApp(App):
                 self.timer.value = self.timer.value_def
                 self.timer.remaining = self.timer.value_def
                 self.action_start_measurement()
-                await asyncio.sleep(self.timer.value_def + .5)  # Wait for measurement to complete
+                await asyncio.sleep(self.timer.value_def + 1.5)  # Wait for measurement to complete
+                self.action_stop_measurement("auto_complete")
+                await asyncio.sleep(1.0) # Short delay between measurements
 
     def action_stop_measurement(self, reason='interrupt'):
         """
