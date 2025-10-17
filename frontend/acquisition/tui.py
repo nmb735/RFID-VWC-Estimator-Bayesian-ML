@@ -409,9 +409,9 @@ class ReaderApp(App):
             # {'title': 'Angle tZ', 'id': 'angle_tz', 'default': self.state['angle_tz'], 'inf': -180, 'sup': 180, 'step': 1},
             {'title': 'Moisture', 'id': 'moist', 'default': self.state['moist'], 'inf': 0., 'sup': 1., 'step': .01},
             {'title': 'Tag', 'id': 'tag', 'default': reader.TAGS.index(self.state['tag']), 'options': reader.TAGS},
-            {'title': 'Power (dBm)', 'id': 'power', 'default': self.state['power'], 'inf': 10., 'sup': 29.2, 'step': .1, 'auto': True},
+            {'title': 'Power [1] (dBm)', 'id': 'power', 'default': self.state['power'], 'inf': 10., 'sup': 29.2, 'step': .1, 'auto': True},
             {'title': 'Obstacle', 'id': 'obs', 'default': reader.OBSTACLES.index(self.state['obs']), 'options': reader.OBSTACLES},
-            {'title': 'Pow_2 (dBm)', 'id': 'power2', 'default': self.state['power2'], 'inf': 10., 'sup': 29.2, 'step': .1},
+            {'title': 'Power [2] (dBm)', 'id': 'power2', 'default': self.state['power2'], 'inf': 10., 'sup': 29.2, 'step': .1, 'auto': True},
         ]
         
         # Configure batch measurement parameters if provided
@@ -422,7 +422,7 @@ class ReaderApp(App):
                     inp['options'] = self.batch[inp['id']]
                     inp['default'] = 0
             # Parameters that will be automatically swept in batch mode
-            self.annoying = ['depth', 'moist', 'pos_y', 'obs', 'tag', 'power']
+            self.annoying = ['depth', 'moist', 'pos_y', 'obs', 'tag']
             self.annoying = [x for x in self.annoying if x in self.batch]
             self.batch_counter = GrayCounter([len(batch[x]) for x in self.annoying])
         else:
@@ -434,9 +434,11 @@ class ReaderApp(App):
         Automatically steps through all power levels, performing a measurement at each.
         """
         sel_power: NumberInput = self.query_one(f'#power')
+        sel_power2: NumberInput = self.query_one(f'#power2')
         if sel_power.auto and sel_power.options is not None:
             for i, op in enumerate(sel_power.options):
                 sel_power.value_str = i
+                sel_power2.value_str = i
                 self.timer.value = self.timer.value_def
                 self.timer.remaining = self.timer.value_def
                 self.action_start_measurement()
@@ -579,9 +581,10 @@ def main(server_port = 18300, server_ip = '10.0.0.1'):
         
         # Create and run the application with batch measurement configuration
         app = ReaderApp(mqttc, state, batch={
-            'pos_y': [1.70 - x/100 for x in range(0, 151, 5)],  # Height values to sweep from 1.70m to 0.20m
+            #'pos_y': [1.70 - x/100 for x in range(0, 151, 5)],  # Height values to sweep from 1.70m to 0.20m
             # Uncomment to enable other parameter sweeps
-            # 'power': [x for x in range(10, 30)],
+            'power': [x for x in range(10, 30)],
+            'power2': [x for x in range(10, 30)],
             # 'obs': [reader.OBSTACLES[x] for x in [0, 3, 7]], 'tag': [reader.TAGS[x] for x in [2]],
         })
         reply = app.run()
