@@ -8,7 +8,7 @@ DATASET 1
 
     - Distance: Full range - far field and near field regime.
 
-    - Step: 5cm
+    - Step: 15cm
 
     - Frequency: [865.7, 866.3, 866.9, 867.5] MHz, with frequency hopping
 
