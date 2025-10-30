@@ -18,7 +18,7 @@ import re # Regular expression operations.                                      
 # =================================================================================================================================== #
 
 TAGS = ['Belt_G2iL', 'Belt_9XM', 'Dogbone_Monza_4D', 'Frog_3D', 'Miniweb_G2iL',
-        'Shortdipole_G2iL', 'Shortdipole_Monza_R6', 'Spine', 'Trap', 'Viper', 'Web_G2iL', 'Web_U9']
+        'Shortdipole_G2iL', 'Shortdipole_Monza_R6', 'Spine', 'Trap', 'Viper', 'Web_G2iL', 'Web_U9', 'Belt_M5']
 OBSTACLES = ['None', 'Cardboard', 'Metal', 'Wood', 'Human_Hand', 'Human_Body', 'Soil_(Dry)', 'Container_Water', 'Soil_(Wet)']
 HEADERS = [
     'n_group', 'eventNum', 'peakRssi', 'phase', 'channel', 'pos_x', 'pos_y', 'pos_z', 'depth',
@@ -47,6 +47,7 @@ def filename_generator(tag: int, freq: float, distance: float, obstacle: int, in
             - 9: Viper
             - 10: Web G2iL
             - 11: Web U9
+            - 12: Belt M5
         - freq [float]: The Frequency [MHz]
         - distance [float]: The Distance [m]
         - obstacle [int]: The Obstacle:
@@ -68,7 +69,7 @@ def filename_generator(tag: int, freq: float, distance: float, obstacle: int, in
     """
     
     # Check if the tag is valid
-    if tag < 0 or tag > 11:
+    if tag < 0 or tag > 12:
         raise ValueError(f"Invalid tag: {tag}")
     # Check if the obstacle is valid
     if obstacle < 0 or obstacle > 9:
