@@ -69,7 +69,7 @@ def filename_generator(tag: int, freq: float, distance: float, obstacle: int, in
     """
     
     # Check if the tag is valid
-    if tag < 0 or tag > 11:
+    if tag < 0 or tag > 12:
         raise ValueError(f"Invalid tag: {tag}")
     # Check if the obstacle is valid
     if obstacle < 0 or obstacle > 9:
