@@ -14,3 +14,4 @@ DATASET 1
 
     - Measurement Duration: 1 minute
 
+    - Power: Sweep
