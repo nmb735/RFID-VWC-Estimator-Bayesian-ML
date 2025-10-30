@@ -1,6 +1,0 @@
-seaborn
-matplotlib
-cycler
-numpy
-paho-mqtt
-textual
