@@ -139,7 +139,8 @@ def process_file(file_path, data_list) -> None:                                 
                 'phase': row['phase'],                                                                                                #
                 'channel': row['channel'],                                                                                            #
                 'frequencyHz': frequency_hz,                                                                                          #
-                'frequencyMHz': frequency_mhz,                                                                                        #
+                'frequencyMHz': frequency_mhz,                                                                                        #                                       
+                'lambda': get_lambda(frequency_hz),                                                                                   #
                 'antenna': row['antenna'],                                                                                            #
                 'distance': distance,                                                                                                 #
                 'obstacle': obstacle,                                                                                                 #
