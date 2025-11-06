@@ -117,15 +117,44 @@ def fit(df, num_steps=5000, lr=5e-3, seed=0, tie_rx_to_tx=True):
 
 @torch.no_grad()
 def posterior_predictive(df, guide, mapping, ns=500, tie_rx_to_tx=True):
-    y, ptx, base, ant_idx, A, _, tag_idx, T, _ = make_tensors(df, mapping["antenna"], mapping["tag"])
-    pred = Predictive(lambda: model(y_rssi=None, ptx_meas=ptx, base_term=base,
-                                    antenna_idx=ant_idx, A=A, tag_idx=tag_idx, T=T,
-                                    tie_rx_to_tx=tie_rx_to_tx),
-                      guide=guide, num_samples=ns)()
-    y_s = pred["y"]  # [S, N]
+    import pyro.poutine as poutine
+    
+    # IMPORTANT: Recompute base_term for the NEW data
+    y, ptx, base, ant_idx, A, _, tag_idx, T, _ = make_tensors(
+        df, mapping["antenna"], mapping["tag"]
+    )
+    N_new = ptx.shape[0]
+    
+    # Rest of the function stays the same...
+    global_params = ["mu_GTX", "sigma_GTX", "mu_CL", "sigma_CL", "sigma_tag", "beta",
+                     "G_TX", "C_L", "b_tag"]
+    if not tie_rx_to_tx:
+        global_params.extend(["mu_GRX", "sigma_GRX", "G_RX"])
+    
+    posterior_samples = []
+    for _ in range(ns):
+        guide_trace = poutine.trace(guide).get_trace()
+        sample_dict = {name: guide_trace.nodes[name]["value"] 
+                      for name in global_params 
+                      if name in guide_trace.nodes}
+        posterior_samples.append(sample_dict)
+    
+    predictions = []
+    for sample_dict in posterior_samples:
+        conditioned_model = poutine.condition(
+            lambda: model(y_rssi=None, ptx_meas=ptx, base_term=base,  # ← base is recomputed
+                         antenna_idx=ant_idx, A=A, tag_idx=tag_idx, T=T,
+                         tie_rx_to_tx=tie_rx_to_tx),
+            data=sample_dict
+        )
+        trace = poutine.trace(conditioned_model).get_trace()
+        predictions.append(trace.nodes["y"]["value"])
+    
+    y_s = torch.stack(predictions)
     y_mean = y_s.mean(0)
-    y_lo = y_s.kthvalue(int(0.025*ns), 0).values
-    y_hi = y_s.kthvalue(int(0.975*ns), 0).values
+    y_lo = y_s.kthvalue(int(0.025 * ns), 0).values
+    y_hi = y_s.kthvalue(int(0.975 * ns), 0).values
+    
     return y_mean, y_lo, y_hi, y_s
 
 @torch.no_grad()

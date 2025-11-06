@@ -474,3 +474,133 @@ def plot_posterior_predictive(df, guide, mapping, tie_rx_to_tx=True,
     
     plt.tight_layout()
     return fig
+
+def plot_single_sample_posterior_pdf(df, guide, mapping, sample_idx, ns=2000, tie_rx_to_tx=True):
+    """
+    Plot the posterior predictive PDF for a single measurement.
+    
+    Parameters:
+        df: DataFrame with all measurements
+        guide: Fitted Pyro guide
+        mapping: Antenna/tag mappings from fit()
+        sample_idx: Index of the measurement to visualize
+        ns: Number of posterior samples
+        tie_rx_to_tx: Whether RX gain is tied to TX gain
+        
+    Returns:
+        matplotlib figure
+    """
+    # Get single measurement
+    df_single = df.iloc[[sample_idx]]
+    y_true_val = df_single['rssi'].values[0]
+    
+    # Get posterior predictive samples
+    _, _, _, y_samples = reg1.posterior_predictive(df_single, guide, mapping, ns, tie_rx_to_tx)
+    y_samples_np = y_samples.squeeze().detach().cpu().numpy()  # [ns]
+    
+    # Create figure
+    fig, ax = plt.subplots(figsize=(8, 5))
+    
+    # Plot posterior predictive PDF using KDE
+    from scipy.stats import gaussian_kde
+    kde = gaussian_kde(y_samples_np)
+    x_range = np.linspace(y_samples_np.min(), y_samples_np.max(), 500)
+    pdf = kde(x_range)
+    
+    ax.plot(x_range, pdf, linewidth=2.5, color='blue', 
+            label=r'Posterior predictive PDF')
+    ax.fill_between(x_range, pdf, alpha=0.3, color='blue')
+    
+    # Ground truth
+    ax.axvline(y_true_val, color='red', linestyle='--', linewidth=2,
+               label=rf'Observed: {y_true_val:.2f} dBm')
+    
+    # Add measurement details
+    dist_val = df_single['distance'].values[0]
+    freq_val = df_single['frequencyMHz'].values[0]
+    pow_val = df_single['power_dbm'].values[0]
+    
+    info_text = (f"$d = {dist_val:.2f}$ m\n"
+                 f"$f = {freq_val:.1f}$ MHz\n"
+                 f"$P_{{TX}} = {pow_val:.1f}$ dBm")
+    ax.text(0.98, 0.97, info_text, transform=ax.transAxes,
+            fontsize=10, verticalalignment='top', horizontalalignment='right',
+            bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))
+    
+    ax.set_xlabel(r'RSSI (dBm)')
+    ax.set_ylabel(r'Probability density')
+    ax.set_title(r'Posterior Predictive Distribution for Single Measurement')
+    ax.legend(frameon=True, loc='upper left')
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    
+    return fig
+
+def plot_distance_sweep_with_friis_prior(df, guide, mapping, filter_power, filter_freq, 
+                                          ns=1000, tie_rx_to_tx=True):
+    """
+    Plot RSSI vs distance with:
+    - Observed data points
+    - Posterior predictive mean + 95% CI
+    - Friis equation using prior parameters (pre-calibration)
+    
+    Parameters:
+        df: Full DataFrame
+        guide: Fitted Pyro guide
+        mapping: Antenna/tag mappings
+        filter_power: TX power in dBm
+        filter_freq: Frequency in MHz
+        ns: Number of posterior samples
+        tie_rx_to_tx: Whether RX gain tied to TX
+        
+    Returns:
+        matplotlib figure
+    """
+    # Filter data
+    df_plot = df[(np.abs(df['power_dbm'] - filter_power) < 0.1) & 
+                 (np.abs(df['frequencyMHz'] - filter_freq) < 1.0)].copy()
+    
+    if len(df_plot) == 0:
+        print("No data matching filters!")
+        return None
+    
+    # Sort by distance
+    df_plot = df_plot.sort_values('distance')
+    
+    # Get posterior predictions
+    y_mean, y_lo, y_hi, _ = reg1.posterior_predictive(df_plot, guide, mapping, ns, tie_rx_to_tx)
+    y_true = torch.tensor(df_plot['rssi'].values, dtype=torch.float32)
+    distances = df_plot['distance'].values
+    
+    # Compute Friis with PRIOR parameters (CORRECTED)
+    wavelength = 3e8 / (filter_freq * 1e6)  # meters
+    base_term_friis = -20 * np.log10(4 * np.pi * distances / wavelength)  # One-way path loss
+    
+    # Match the model equation EXACTLY
+    friis_prior = (filter_power +  # P_TX
+                   6.0 +           # G_TX (prior mean)
+                   6.0 -           # G_RX = G_TX (if tie_rx_to_tx=True)
+                   2 * 1.0 +       # -2*C_L (cable loss, prior mean)
+                   2.0 * base_term_friis +  # beta * base_term (beta prior = 2.0)
+                   0.0)            # b_tag (prior mean = 0)
+    
+    # Create plot (rest as before)
+    fig, ax = plt.subplots(figsize=(10, 6))
+    ax.scatter(distances, y_true.numpy(), s=40, alpha=0.7, 
+               edgecolors='k', linewidths=0.5, label=r'Observed', zorder=3)
+    ax.plot(distances, y_mean.numpy(), linewidth=2.5, color='blue',
+            label=r'Posterior predictive (mean)', zorder=2)
+    ax.fill_between(distances, y_lo.numpy(), y_hi.numpy(), 
+                     alpha=0.3, color='blue', label=r'95\% CI', zorder=1)
+    ax.plot(distances, friis_prior, linewidth=2, linestyle='--', color='orange',
+            label=r'Friis equation (prior params)', zorder=2, alpha=0.8)
+    
+    ax.set_xlabel(r'Distance (m)')
+    ax.set_ylabel(r'RSSI (dBm)')
+    ax.set_title(rf'RSSI vs Distance: $P_{{TX}}={filter_power:.1f}$ dBm, $f={filter_freq:.0f}$ MHz')
+    ax.legend(frameon=True, loc='best')
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    
+    return fig
+
