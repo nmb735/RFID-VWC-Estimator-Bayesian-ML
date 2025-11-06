@@ -12,6 +12,10 @@ import matplotlib.pyplot as plt           # Data visualization.                 
 import seaborn           as sns           # Statistical data visualization based on matplotlib.                                       #
 import numpy             as np            # Mathematical functions.                                                                   #
 from matplotlib.gridspec import GridSpec  # Flexible grid layout for subplots.                                                        #
+import pyro
+import backend.vwc_estimator.regression1 as reg1
+import torch
+from pyro import distributions as dist
 # =================================================================================================================================== #
 
 
@@ -248,3 +252,225 @@ def plot_all_combinations(dataFrame: pd.DataFrame, tagID: str, output_dir: str =
     
     print(f"Completed plotting for tag {tagID}")
     # =================================================================================================================================== #
+
+
+def plot_beta_posterior(guide, show_prior=True, ns=5000):
+    """Plot the posterior distribution of beta parameter with continuous PDF."""
+    fig, ax = plt.subplots(figsize=(8, 5))
+    
+    # Sample beta from the posterior
+    with torch.no_grad():
+        beta_samples = []
+        for _ in range(ns):
+            sample = guide()
+            if "beta" in sample:
+                beta_samples.append(sample["beta"].item())
+        beta_samples = np.array(beta_samples)
+    
+    # Posterior: use KDE for continuous density
+    from scipy.stats import gaussian_kde
+    post_kde = gaussian_kde(beta_samples)
+    post_mean = beta_samples.mean()
+    post_sd = beta_samples.std()
+    
+    x_min = post_mean - 4*post_sd
+    x_max = post_mean + 4*post_sd
+    xs = np.linspace(x_min, x_max, 500)
+    
+    pdf_post = post_kde(xs)
+    ax.plot(xs, pdf_post, label=rf'Posterior ($\mu={post_mean:.2f}, \sigma={post_sd:.2f}$)', 
+            linewidth=2.5, color='blue')
+    ax.fill_between(xs, pdf_post, alpha=0.3, color='blue')
+    
+    # Prior: N(2, 0.5) from model definition
+    if show_prior:
+        from scipy.stats import norm
+        prior_mean = 2.0
+        prior_sd = 0.5
+        xs_prior = np.linspace(prior_mean - 4*prior_sd, prior_mean + 4*prior_sd, 500)
+        pdf_prior = norm.pdf(xs_prior, loc=prior_mean, scale=prior_sd)
+        ax.plot(xs_prior, pdf_prior, label=r'Prior ($\mu=2.0, \sigma=0.5$)', 
+                linewidth=2, linestyle='--', color='gray', alpha=0.8)
+    
+    # Reference line at 2.0 (expected for 2-way path)
+    ax.axvline(2.0, color='r', linestyle=':', linewidth=2, 
+               label=r'Expected (2-way)', alpha=0.7)
+    
+    ax.set_xlabel(r'$\beta$ (path loss exponent)')
+    ax.set_ylabel(r'Probability density')
+    ax.set_title(r'Posterior Distribution of $\beta$')
+    ax.legend(frameon=True, fancybox=True)
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    return fig
+
+def plot_prior_vs_posterior_scalar(prior_samples, guide, name, ns=5000):
+    """Plot prior vs posterior for a scalar parameter using continuous PDFs."""
+    fig, ax = plt.subplots(figsize=(6, 4))
+    
+    # Prior: use KDE for continuous density estimate
+    if name in prior_samples:
+        from scipy.stats import gaussian_kde
+        prior = prior_samples[name].detach().cpu().numpy().flatten()
+        prior_kde = gaussian_kde(prior)
+        x_min, x_max = prior.min(), prior.max()
+        x_range = x_max - x_min
+        xs = np.linspace(x_min - 0.2*x_range, x_max + 0.2*x_range, 500)
+        ax.plot(xs, prior_kde(xs), label=r'Prior', linewidth=2, alpha=0.8, color='gray', linestyle='--')
+        ax.fill_between(xs, prior_kde(xs), alpha=0.15, color='gray')
+    
+    # Posterior: Sample from guide
+    with torch.no_grad():
+        posterior_samples = []
+        for _ in range(ns):
+            sample = guide()
+            if name in sample:
+                val = sample[name]
+                if val.dim() == 0:
+                    posterior_samples.append(val.item())
+                elif val.numel() == 1:
+                    posterior_samples.append(val.flatten()[0].item())
+                else:
+                    # For vector parameters, take mean
+                    posterior_samples.append(val.mean().item())
+        
+        if posterior_samples:
+            from scipy.stats import gaussian_kde
+            post_array = np.array(posterior_samples)
+            post_kde = gaussian_kde(post_array)
+            post_mean = post_array.mean()
+            post_sd = post_array.std()
+            
+            x_min, x_max = post_array.min(), post_array.max()
+            x_range = x_max - x_min
+            xs = np.linspace(x_min - 0.2*x_range, x_max + 0.2*x_range, 500)
+            ax.plot(xs, post_kde(xs), 
+                   label=rf'Posterior ($\mu={post_mean:.2f}, \sigma={post_sd:.2f}$)', 
+                   linewidth=2.5, alpha=0.9, color='blue')
+            ax.fill_between(xs, post_kde(xs), alpha=0.3, color='blue')
+    
+    # Format name for LaTeX
+    latex_name = name.replace('_', r'\_')
+    ax.set_xlabel(rf'${latex_name}$')
+    ax.set_ylabel(r'Probability density')
+    ax.set_title(rf'Prior vs Posterior: ${latex_name}$')
+    ax.legend(frameon=True, fancybox=True)
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    return fig
+
+def plot_predicted_vs_observed(y_true, y_mean):
+    """Plot predicted vs observed with LaTeX formatting."""
+    fig, ax = plt.subplots(figsize=(6, 6))
+    yt = y_true.detach().cpu().numpy()
+    ym = y_mean.detach().cpu().numpy()
+    
+    ax.scatter(yt, ym, s=15, alpha=0.6, edgecolors='k', linewidth=0.5)
+    
+    # Perfect prediction line
+    lo = min(yt.min(), ym.min())
+    hi = max(yt.max(), ym.max())
+    ax.plot([lo, hi], [lo, hi], 'r--', linewidth=2, label=r'Perfect prediction')
+    
+    # Compute R²
+    from sklearn.metrics import r2_score
+    r2 = r2_score(yt, ym)
+    
+    ax.set_xlabel(r'Observed RSSI (dBm)')
+    ax.set_ylabel(r'Predicted mean (dBm)')
+    ax.set_title(r'Calibration: Predicted vs Observed')
+    ax.text(0.05, 0.95, rf'$R^2 = {r2:.3f}$', 
+            transform=ax.transAxes, fontsize=11,
+            verticalalignment='top',
+            bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
+    ax.legend(frameon=True)
+    ax.grid(True, alpha=0.3)
+    ax.set_aspect('equal', adjustable='box')
+    plt.tight_layout()
+    return fig
+
+def plot_residuals_vs_base(resid, base_term):
+    """Plot residuals with LaTeX formatting."""
+    fig, ax = plt.subplots(figsize=(7, 4))
+    r = resid.detach().cpu().numpy()
+    b = base_term.detach().cpu().numpy()
+    
+    ax.scatter(b, r, s=15, alpha=0.6, edgecolors='k', linewidth=0.5)
+    ax.axhline(0, color='r', linestyle='--', linewidth=2, label=r'Zero residual')
+    
+    # Add ±1 std lines
+    std_r = r.std()
+    ax.axhline(std_r, color='orange', linestyle=':', linewidth=1.5, 
+               label=rf'$\pm 1\sigma$ ({std_r:.2f} dB)')
+    ax.axhline(-std_r, color='orange', linestyle=':', linewidth=1.5)
+    
+    ax.set_xlabel(r'Base term $= 20 \cdot \log_{10}\left(\frac{4\pi D}{\lambda}\right)$ (dB)')
+    ax.set_ylabel(r'Residual (obs $-$ pred) (dB)')
+    ax.set_title(r'Residuals vs Distance/Frequency Geometry')
+    ax.legend(frameon=True)
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    return fig
+
+def plot_posterior_predictive(df, guide, mapping, tie_rx_to_tx=True, 
+                              filter_power=None, filter_freq=None, ns=1000):
+    """Plot observed vs predicted RSSI with 95% credible intervals (LaTeX-ready)."""
+    # Filter data if requested
+    df_plot = df.copy()
+    if filter_power is not None:
+        df_plot = df_plot[np.abs(df_plot['power_dbm'] - filter_power) < 0.1]
+    if filter_freq is not None:
+        df_plot = df_plot[np.abs(df_plot['frequencyMHz'] - filter_freq) < 1.0]
+    
+    if len(df_plot) == 0:
+        print("No data after filtering!")
+        return
+    
+    # Get predictions
+    y_mean, y_lo, y_hi, _ = reg1.posterior_predictive(df_plot, guide, mapping, ns, tie_rx_to_tx)
+    y_true = torch.tensor(df_plot['rssi'].values, dtype=torch.float32)
+    distances = df_plot['distance'].values
+    
+    # Sort by distance for cleaner plot
+    sort_idx = np.argsort(distances)
+    
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    
+    # Plot 1: Predicted vs Observed (sorted by distance)
+    ax = axes[0]
+    ax.plot(y_true[sort_idx].numpy(), 'o', label=r'Observed', 
+            alpha=0.6, markersize=4, markeredgewidth=0.3, markeredgecolor='k')
+    ax.plot(y_mean[sort_idx].numpy(), '-', label=r'Predicted (mean)', linewidth=2)
+    ax.fill_between(range(len(sort_idx)), 
+                     y_lo[sort_idx].numpy(), 
+                     y_hi[sort_idx].numpy(),
+                     alpha=0.3, label=r'95\% CI')
+    ax.set_xlabel(r'Measurement (sorted by distance)')
+    ax.set_ylabel(r'RSSI (dBm)')
+    ax.legend(frameon=True)
+    ax.grid(True, alpha=0.3)
+    
+    title = r'Posterior Predictive Check'
+    if filter_power: 
+        title += rf' ($P_{{TX}}={filter_power}$ dBm)'
+    if filter_freq: 
+        title += rf' ($f={filter_freq}$ MHz)'
+    ax.set_title(title)
+    
+    # Plot 2: Residuals vs Distance
+    ax = axes[1]
+    residuals = (y_true - y_mean).numpy()
+    ax.scatter(distances, residuals, alpha=0.5, s=15, edgecolors='k', linewidth=0.3)
+    ax.axhline(0, color='r', linestyle='--', linewidth=2, label=r'Zero residual')
+    std_resid = residuals.std()
+    ax.axhline(std_resid, color='orange', linestyle=':', linewidth=1.5,
+               label=rf'$\pm 1\sigma$ ({std_resid:.2f} dB)')
+    ax.axhline(-std_resid, color='orange', linestyle=':', linewidth=1.5)
+    ax.set_xlabel(r'Distance (m)')
+    ax.set_ylabel(r'Residual (dBm)')
+    ax.legend(frameon=True)
+    ax.grid(True, alpha=0.3)
+    ax.set_title(r'Residuals vs Distance')
+    
+    plt.tight_layout()
+    return fig
