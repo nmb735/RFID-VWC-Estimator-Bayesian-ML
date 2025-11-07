@@ -6,16 +6,19 @@
 
 # =================================================================================================================================== #
 # --------------------------------------------------------- EXTERNAL IMPORTS -------------------------------------------------------- #
-import os                                 # Operating system dependent functionality.                                                 #
-import pandas            as pd            # Data manipulation and analysis.                                                           #
-import matplotlib.pyplot as plt           # Data visualization.                                                                       #
-import seaborn           as sns           # Statistical data visualization based on matplotlib.                                       #
-import numpy             as np            # Mathematical functions.                                                                   #
-from matplotlib.gridspec import GridSpec  # Flexible grid layout for subplots.                                                        #
-import pyro
-import backend.vwc_estimator.regression1 as reg1
-import torch
-from pyro import distributions as dist
+import os                                                # Operating system dependent functionality.                                  #
+import pyro                                              # Probabilistic programming library built on PyTorch.                        #
+import torch                                             # Tensor computation library with GPU acceleration.                          #
+import pandas                                   as pd    # Data manipulation and analysis.                                            #
+import matplotlib.pyplot                        as plt   # Data visualization.                                                        #
+import seaborn                                  as sns   # Statistical data visualization based on matplotlib.                        #
+import numpy                                    as np    # Mathematical functions.                                                    #
+import backend.vwc_estimator.regression1        as reg1  # Regression module for the first regression model.                          #
+from   matplotlib.gridspec import GridSpec               # Flexible grid layout for subplots.                                         #
+from   pyro                import distributions as dist  # Probabilistic distributions.                                               #
+from   scipy.stats         import gaussian_kde           # Kernel Density Estimation for continuous distributions.                    #
+from   sklearn.metrics     import r2_score               # R² score for regression evaluation.                                        #
+from   scipy.stats         import norm                   # Normal distribution functions.                                             #
 # =================================================================================================================================== #
 
 
@@ -251,11 +254,20 @@ def plot_all_combinations(dataFrame: pd.DataFrame, tagID: str, output_dir: str =
         plt.show()
     
     print(f"Completed plotting for tag {tagID}")
-    # =================================================================================================================================== #
 
 
-def plot_beta_posterior(guide, show_prior=True, ns=5000):
-    """Plot the posterior distribution of beta parameter with continuous PDF."""
+def plot_beta_posterior(guide, show_prior=True, ns=10000):
+    """
+    Plot the posterior distribution of beta parameter with continuous PDF.
+
+    Parameters:
+        - guide      [Pyro.guide] : The variational guide used for inference.
+        - show_prior [bool]       : Whether to plot the prior distribution.
+        - ns         [int]        : Number of samples to draw from the posterior.
+
+    Returns:
+        - fig        [matplotlib.figure.Figure] : The generated plot figure.
+    """
     fig, ax = plt.subplots(figsize=(8, 5))
     
     # Sample beta from the posterior
@@ -267,34 +279,26 @@ def plot_beta_posterior(guide, show_prior=True, ns=5000):
                 beta_samples.append(sample["beta"].item())
         beta_samples = np.array(beta_samples)
     
-    # Posterior: use KDE for continuous density
-    from scipy.stats import gaussian_kde
-    post_kde = gaussian_kde(beta_samples)
+    # Posterior
+    post_kde  = gaussian_kde(beta_samples)
     post_mean = beta_samples.mean()
-    post_sd = beta_samples.std()
+    post_sd   = beta_samples.std()
     
     x_min = post_mean - 4*post_sd
     x_max = post_mean + 4*post_sd
-    xs = np.linspace(x_min, x_max, 500)
+    xs    = np.linspace(x_min, x_max, 500)
     
     pdf_post = post_kde(xs)
-    ax.plot(xs, pdf_post, label=rf'Posterior ($\mu={post_mean:.2f}, \sigma={post_sd:.2f}$)', 
-            linewidth=2.5, color='blue')
+    ax.plot(xs, pdf_post, label=rf'Posterior ($\mu={post_mean:.2f}, \sigma={post_sd:.2f}$)', linewidth=2.5, color='blue')
     ax.fill_between(xs, pdf_post, alpha=0.3, color='blue')
     
     # Prior: N(2, 0.5) from model definition
     if show_prior:
-        from scipy.stats import norm
         prior_mean = 2.0
-        prior_sd = 0.5
-        xs_prior = np.linspace(prior_mean - 4*prior_sd, prior_mean + 4*prior_sd, 500)
-        pdf_prior = norm.pdf(xs_prior, loc=prior_mean, scale=prior_sd)
-        ax.plot(xs_prior, pdf_prior, label=r'Prior ($\mu=2.0, \sigma=0.5$)', 
-                linewidth=2, linestyle='--', color='gray', alpha=0.8)
-    
-    # Reference line at 2.0 (expected for 2-way path)
-    ax.axvline(2.0, color='r', linestyle=':', linewidth=2, 
-               label=r'Expected (2-way)', alpha=0.7)
+        prior_sd   = 0.5
+        xs_prior   = np.linspace(prior_mean - 4*prior_sd, prior_mean + 4*prior_sd, 500)
+        pdf_prior  = norm.pdf(xs_prior, loc=prior_mean, scale=prior_sd)
+        ax.plot(xs_prior, pdf_prior, label=r'Prior ($\mu=2.0, \sigma=0.5$)', linewidth=2, linestyle='--', color='gray', alpha=0.8)
     
     ax.set_xlabel(r'$\beta$ (path loss exponent)')
     ax.set_ylabel(r'Probability density')
@@ -304,22 +308,33 @@ def plot_beta_posterior(guide, show_prior=True, ns=5000):
     plt.tight_layout()
     return fig
 
-def plot_prior_vs_posterior_scalar(prior_samples, guide, name, ns=5000):
-    """Plot prior vs posterior for a scalar parameter using continuous PDFs."""
+
+def plot_prior_vs_posterior_scalar(prior_samples, guide, name, ns=10000):
+    """
+    Plot prior vs posterior for a scalar parameter using continuous PDFs.
+    
+    Parameters:
+        - prior_samples [dict]          : Dictionary of prior samples for parameters.
+        - guide         [Pyro.guide]    : The variational guide used for inference.
+        - name          [str]           : The name of the parameter to plot.
+        - ns            [int]           : Number of samples to draw from the posterior.
+
+    Returns:
+        - fig           [matplotlib.figure.Figure] : The generated plot figure.
+    """
     fig, ax = plt.subplots(figsize=(6, 4))
     
-    # Prior: use KDE for continuous density estimate
+    # Prior
     if name in prior_samples:
-        from scipy.stats import gaussian_kde
-        prior = prior_samples[name].detach().cpu().numpy().flatten()
-        prior_kde = gaussian_kde(prior)
+        prior        = prior_samples[name].detach().cpu().numpy().flatten()
+        prior_kde    = gaussian_kde(prior)
         x_min, x_max = prior.min(), prior.max()
-        x_range = x_max - x_min
-        xs = np.linspace(x_min - 0.2*x_range, x_max + 0.2*x_range, 500)
+        x_range      = x_max - x_min
+        xs           = np.linspace(x_min - 0.2*x_range, x_max + 0.2*x_range, 500)
         ax.plot(xs, prior_kde(xs), label=r'Prior', linewidth=2, alpha=0.8, color='gray', linestyle='--')
         ax.fill_between(xs, prior_kde(xs), alpha=0.15, color='gray')
     
-    # Posterior: Sample from guide
+    # Posterior
     with torch.no_grad():
         posterior_samples = []
         for _ in range(ns):
@@ -331,22 +346,18 @@ def plot_prior_vs_posterior_scalar(prior_samples, guide, name, ns=5000):
                 elif val.numel() == 1:
                     posterior_samples.append(val.flatten()[0].item())
                 else:
-                    # For vector parameters, take mean
                     posterior_samples.append(val.mean().item())
         
         if posterior_samples:
-            from scipy.stats import gaussian_kde
             post_array = np.array(posterior_samples)
-            post_kde = gaussian_kde(post_array)
-            post_mean = post_array.mean()
-            post_sd = post_array.std()
+            post_kde   = gaussian_kde(post_array)
+            post_mean  = post_array.mean()
+            post_sd    = post_array.std()
             
             x_min, x_max = post_array.min(), post_array.max()
-            x_range = x_max - x_min
-            xs = np.linspace(x_min - 0.2*x_range, x_max + 0.2*x_range, 500)
-            ax.plot(xs, post_kde(xs), 
-                   label=rf'Posterior ($\mu={post_mean:.2f}, \sigma={post_sd:.2f}$)', 
-                   linewidth=2.5, alpha=0.9, color='blue')
+            x_range      = x_max - x_min
+            xs           = np.linspace(x_min - 0.2*x_range, x_max + 0.2*x_range, 500)
+            ax.plot(xs, post_kde(xs), label=rf'Posterior ($\mu={post_mean:.2f}, \sigma={post_sd:.2f}$)', linewidth=2.5, alpha=0.9, color='blue')
             ax.fill_between(xs, post_kde(xs), alpha=0.3, color='blue')
     
     # Format name for LaTeX
@@ -359,11 +370,21 @@ def plot_prior_vs_posterior_scalar(prior_samples, guide, name, ns=5000):
     plt.tight_layout()
     return fig
 
+
 def plot_predicted_vs_observed(y_true, y_mean):
-    """Plot predicted vs observed with LaTeX formatting."""
+    """
+    Plot predicted vs observed with LaTeX formatting.
+
+    Parameters:
+        - y_true [torch.Tensor] : True observed values.
+        - y_mean [torch.Tensor] : Predicted mean values.
+
+    Returns:
+        - fig    [matplotlib.figure.Figure] : The generated plot figure.
+    """
     fig, ax = plt.subplots(figsize=(6, 6))
-    yt = y_true.detach().cpu().numpy()
-    ym = y_mean.detach().cpu().numpy()
+    yt      = y_true.detach().cpu().numpy()
+    ym      = y_mean.detach().cpu().numpy()
     
     ax.scatter(yt, ym, s=15, alpha=0.6, edgecolors='k', linewidth=0.5)
     
@@ -373,55 +394,73 @@ def plot_predicted_vs_observed(y_true, y_mean):
     ax.plot([lo, hi], [lo, hi], 'r--', linewidth=2, label=r'Perfect prediction')
     
     # Compute R²
-    from sklearn.metrics import r2_score
     r2 = r2_score(yt, ym)
     
     ax.set_xlabel(r'Observed RSSI (dBm)')
     ax.set_ylabel(r'Predicted mean (dBm)')
     ax.set_title(r'Calibration: Predicted vs Observed')
-    ax.text(0.05, 0.95, rf'$R^2 = {r2:.3f}$', 
-            transform=ax.transAxes, fontsize=11,
-            verticalalignment='top',
-            bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
+    ax.text(0.05, 0.95, rf'$R^2 = {r2:.3f}$', transform=ax.transAxes, fontsize=11, verticalalignment='top', bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
     ax.legend(frameon=True)
     ax.grid(True, alpha=0.3)
     ax.set_aspect('equal', adjustable='box')
     plt.tight_layout()
     return fig
 
+
 def plot_residuals_vs_base(resid, base_term):
-    """Plot residuals with LaTeX formatting."""
+    """
+    Plot residuals with LaTeX formatting.
+    
+    Parameters:
+        - resid     [torch.Tensor] : Residuals (observed - predicted).
+        - base_term [torch.Tensor] : Base term (20 * log10(4 * pi * D / lambda)).
+
+    Returns:
+        - fig       [matplotlib.figure.Figure] : The generated plot figure.
+    """
     fig, ax = plt.subplots(figsize=(7, 4))
-    r = resid.detach().cpu().numpy()
-    b = base_term.detach().cpu().numpy()
+    r       = resid.detach().cpu().numpy()
+    b       = base_term.detach().cpu().numpy()
     
     ax.scatter(b, r, s=15, alpha=0.6, edgecolors='k', linewidth=0.5)
     ax.axhline(0, color='r', linestyle='--', linewidth=2, label=r'Zero residual')
     
     # Add ±1 std lines
     std_r = r.std()
-    ax.axhline(std_r, color='orange', linestyle=':', linewidth=1.5, 
-               label=rf'$\pm 1\sigma$ ({std_r:.2f} dB)')
+    ax.axhline(std_r, color='orange', linestyle=':', linewidth=1.5, label=rf'$\pm 1\sigma$ ({std_r:.2f} dB)')
     ax.axhline(-std_r, color='orange', linestyle=':', linewidth=1.5)
     
-    ax.set_xlabel(r'Base term $= 20 \cdot \log_{10}\left(\frac{4\pi D}{\lambda}\right)$ (dB)')
-    ax.set_ylabel(r'Residual (obs $-$ pred) (dB)')
+    ax.set_xlabel(r'Base term $= 20 \cdot \log_{10}\left(\frac{4\pi D}{\lambda}\right)$ [dB]')
+    ax.set_ylabel(r'Residual (obs $-$ pred) [dB]')
     ax.set_title(r'Residuals vs Distance/Frequency Geometry')
     ax.legend(frameon=True)
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
     return fig
 
-def plot_posterior_predictive(df, guide, mapping, tie_rx_to_tx=True, 
-                              filter_power=None, filter_freq=None, ns=1000):
-    """Plot observed vs predicted RSSI with 95% credible intervals (LaTeX-ready)."""
-    # Filter data if requested
+
+def plot_posterior_predictive(df, guide, mapping, tie_rx_to_tx=True, filter_power=None, filter_freq=None, ns=10000):
+    """
+    Plot observed vs predicted RSSI with 95% credible intervals (LaTeX-ready).
+    
+    Parameters:
+        - df            [pd.DataFrame] : DataFrame containing the data.
+        - guide         [Pyro.guide]    : The variational guide used for inference.
+        - mapping       [dict]          : Mapping dictionary for data preprocessing.
+        - tie_rx_to_tx  [bool]          : Whether to tie RX gain to TX gain.
+        - filter_power  [float | None]  : Optional. Filter data by transmission power.
+        - filter_freq   [float | None]  : Optional. Filter data by frequency in MHz.
+        - ns            [int]           : Number of posterior predictive samples.
+
+    Returns:
+        - fig           [matplotlib.figure.Figure] : The generated plot figure.
+    """
+    # Filter data
     df_plot = df.copy()
     if filter_power is not None:
         df_plot = df_plot[np.abs(df_plot['power_dbm'] - filter_power) < 0.1]
     if filter_freq is not None:
         df_plot = df_plot[np.abs(df_plot['frequencyMHz'] - filter_freq) < 1.0]
-    
     if len(df_plot) == 0:
         print("No data after filtering!")
         return
@@ -438,18 +477,13 @@ def plot_posterior_predictive(df, guide, mapping, tie_rx_to_tx=True,
     
     # Plot 1: Predicted vs Observed (sorted by distance)
     ax = axes[0]
-    ax.plot(y_true[sort_idx].numpy(), 'o', label=r'Observed', 
-            alpha=0.6, markersize=4, markeredgewidth=0.3, markeredgecolor='k')
+    ax.plot(y_true[sort_idx].numpy(), 'o', label=r'Observed', alpha=0.6, markersize=4, markeredgewidth=0.3, markeredgecolor='k')
     ax.plot(y_mean[sort_idx].numpy(), '-', label=r'Predicted (mean)', linewidth=2)
-    ax.fill_between(range(len(sort_idx)), 
-                     y_lo[sort_idx].numpy(), 
-                     y_hi[sort_idx].numpy(),
-                     alpha=0.3, label=r'95\% CI')
+    ax.fill_between(range(len(sort_idx)), y_lo[sort_idx].numpy(), y_hi[sort_idx].numpy(), alpha=0.3, label=r'95\% CI')
     ax.set_xlabel(r'Measurement (sorted by distance)')
     ax.set_ylabel(r'RSSI (dBm)')
     ax.legend(frameon=True)
     ax.grid(True, alpha=0.3)
-    
     title = r'Posterior Predictive Check'
     if filter_power: 
         title += rf' ($P_{{TX}}={filter_power}$ dBm)'
@@ -463,8 +497,7 @@ def plot_posterior_predictive(df, guide, mapping, tie_rx_to_tx=True,
     ax.scatter(distances, residuals, alpha=0.5, s=15, edgecolors='k', linewidth=0.3)
     ax.axhline(0, color='r', linestyle='--', linewidth=2, label=r'Zero residual')
     std_resid = residuals.std()
-    ax.axhline(std_resid, color='orange', linestyle=':', linewidth=1.5,
-               label=rf'$\pm 1\sigma$ ({std_resid:.2f} dB)')
+    ax.axhline(std_resid, color='orange', linestyle=':', linewidth=1.5, label=rf'$\pm 1\sigma$ ({std_resid:.2f} dB)')
     ax.axhline(-std_resid, color='orange', linestyle=':', linewidth=1.5)
     ax.set_xlabel(r'Distance (m)')
     ax.set_ylabel(r'Residual (dBm)')
@@ -475,90 +508,97 @@ def plot_posterior_predictive(df, guide, mapping, tie_rx_to_tx=True,
     plt.tight_layout()
     return fig
 
-def plot_single_sample_posterior_pdf(df, guide, mapping, sample_idx, ns=2000, tie_rx_to_tx=True):
+
+def plot_single_sample_posterior_pdf(df, guide, mapping, sample_idx, ns=10000, tie_rx_to_tx=True, learn_rssi_offset=True, force_monostatic=True):
     """
-    Plot the posterior predictive PDF for a single measurement.
+    For a single measurement, plot the posterior predictive PDF of RSSI.
     
     Parameters:
-        df: DataFrame with all measurements
-        guide: Fitted Pyro guide
-        mapping: Antenna/tag mappings from fit()
-        sample_idx: Index of the measurement to visualize
-        ns: Number of posterior samples
-        tie_rx_to_tx: Whether RX gain is tied to TX gain
-        
-    Returns:
-        matplotlib figure
-    """
-    # Get single measurement
-    df_single = df.iloc[[sample_idx]]
-    y_true_val = df_single['rssi'].values[0]
+        - df                [pd.DataFrame]  : DataFrame containing the data.
+        - guide             [Pyro.guide]    : The variational guide used for inference.
+        - mapping           [dict]          : Mapping dictionary for data preprocessing.
+        - sample_idx        [int]           : Index of the sample in df to plot.
+        - ns                [int]           : Number of posterior predictive samples.
+        - tie_rx_to_tx      [bool]          : Whether to tie RX gain to TX gain.
+        - learn_rssi_offset [bool]          : Whether to learn RSSI offset.
+        - force_monostatic  [bool]          : Whether to force monostatic configuration.
     
+    Returns:
+        - fig                [matplotlib.figure.Figure] : The generated plot figure."""
+    
+    df_single = df.iloc[[sample_idx]].copy()
+    y_true_val = df_single['rssi'].values[0]
+
     # Get posterior predictive samples
-    _, _, _, y_samples = reg1.posterior_predictive(df_single, guide, mapping, ns, tie_rx_to_tx)
-    y_samples_np = y_samples.squeeze().detach().cpu().numpy()  # [ns]
+    (_, _, _, y_samples), _ = reg1.posterior_predictive(df_single, guide, mapping, ns, tie_rx_to_tx=tie_rx_to_tx, learn_rssi_offset=learn_rssi_offset, force_monostatic=force_monostatic)
+    y_samples_np            = y_samples.squeeze().detach().cpu().numpy()
+
+    # Create KDE
+    kde = gaussian_kde(y_samples_np)
+    
+    # Statistics
+    mean_pred = y_samples_np.mean()
+    std_pred  = y_samples_np.std()
+    lo_95     = np.percentile(y_samples_np, 2.5)
+    hi_95     = np.percentile(y_samples_np, 97.5)
+    
+    # X-axis range: ±4 std from mean
+    x_min = mean_pred - 4*std_pred
+    x_max = mean_pred + 4*std_pred
+    xs    = np.linspace(x_min, x_max, 500)
+    pdf   = kde(xs)
     
     # Create figure
     fig, ax = plt.subplots(figsize=(8, 5))
     
-    # Plot posterior predictive PDF using KDE
-    from scipy.stats import gaussian_kde
-    kde = gaussian_kde(y_samples_np)
-    x_range = np.linspace(y_samples_np.min(), y_samples_np.max(), 500)
-    pdf = kde(x_range)
+    # Plot smooth PDF curve
+    ax.plot(xs, pdf, linewidth=3, color='steelblue', label='Posterior predictive', zorder=3)
+    ax.fill_between(xs, pdf, alpha=0.25, color='steelblue', zorder=1)
     
-    ax.plot(x_range, pdf, linewidth=2.5, color='blue', 
-            label=r'Posterior predictive PDF')
-    ax.fill_between(x_range, pdf, alpha=0.3, color='blue')
+    # Highlight 95% credible interval
+    mask = (xs >= lo_95) & (xs <= hi_95)
+    ax.fill_between(xs[mask], pdf[mask], alpha=0.4, color='dodgerblue', label=f'95\% CI: [{lo_95:.2f}, {hi_95:.2f}]', zorder=2)
     
-    # Ground truth
-    ax.axvline(y_true_val, color='red', linestyle='--', linewidth=2,
-               label=rf'Observed: {y_true_val:.2f} dBm')
+    # Add vertical lines for key statistics
+    ax.axvline(y_true_val, color='red', linewidth=2.5, linestyle='--', label=f'Observed: {y_true_val:.2f} dBm', zorder=4)
+    ax.axvline(mean_pred, color='darkblue', linewidth=2, linestyle='-', alpha=0.7, label=f'Mean: {mean_pred:.2f} dBm', zorder=4)
     
-    # Add measurement details
-    dist_val = df_single['distance'].values[0]
-    freq_val = df_single['frequencyMHz'].values[0]
-    pow_val = df_single['power_dbm'].values[0]
+    # Annotations
+    ax.set_xlabel('RSSI (dBm)', fontsize=12)
+    ax.set_ylabel('Probability density', fontsize=12)
+    ax.set_title(f'Posterior Predictive Distribution (Sample {sample_idx})', fontsize=13, fontweight='bold')
+    ax.legend(frameon=True, loc='best', fontsize=10)
+    ax.grid(True, alpha=0.25, linestyle=':', linewidth=0.5)
     
-    info_text = (f"$d = {dist_val:.2f}$ m\n"
-                 f"$f = {freq_val:.1f}$ MHz\n"
-                 f"$P_{{TX}} = {pow_val:.1f}$ dBm")
-    ax.text(0.98, 0.97, info_text, transform=ax.transAxes,
-            fontsize=10, verticalalignment='top', horizontalalignment='right',
-            bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))
+    # Add text box with statistics
+    textstr = f'$\mu$ = {mean_pred:.2f} dBm\n$\sigma$ = {std_pred:.2f} dB\n' \
+              f'Residual = {y_true_val - mean_pred:.2f} dB'
+    props = dict(boxstyle='round', facecolor='wheat', alpha=0.5)
+    ax.text(0.02, 0.98, textstr, transform=ax.transAxes, fontsize=10, verticalalignment='top', bbox=props)
     
-    ax.set_xlabel(r'RSSI (dBm)')
-    ax.set_ylabel(r'Probability density')
-    ax.set_title(r'Posterior Predictive Distribution for Single Measurement')
-    ax.legend(frameon=True, loc='upper left')
-    ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    
     return fig
 
-def plot_distance_sweep_with_friis_prior(df, guide, mapping, filter_power, filter_freq, 
-                                          ns=1000, tie_rx_to_tx=True):
+
+def plot_distance_sweep_with_friis_prior(df, guide, mapping, filter_power, filter_freq, ns=10000, tie_rx_to_tx=True, learn_rssi_offset=True, force_monostatic=True):
     """
-    Plot RSSI vs distance with:
-    - Observed data points
-    - Posterior predictive mean + 95% CI
-    - Friis equation using prior parameters (pre-calibration)
+    Plot RSSI vs distance with observed, posterior, and Friis prior.
     
     Parameters:
-        df: Full DataFrame
-        guide: Fitted Pyro guide
-        mapping: Antenna/tag mappings
-        filter_power: TX power in dBm
-        filter_freq: Frequency in MHz
-        ns: Number of posterior samples
-        tie_rx_to_tx: Whether RX gain tied to TX
-        
+        - df                [pd.DataFrame]  : DataFrame containing the data.
+        - guide             [Pyro.guide]    : The variational guide used for inference.
+        - mapping           [dict]          : Mapping dictionary for data preprocessing.
+        - filter_power      [float]         : Transmission power to filter data.
+        - filter_freq       [float]         : Frequency in MHz to filter data.
+        - ns                [int]           : Number of posterior predictive samples.
+        - tie_rx_to_tx      [bool]          : Whether to tie RX gain to TX gain.
+        - learn_rssi_offset [bool]          : Whether to learn RSSI offset.
+        - force_monostatic  [bool]          : Whether to force monostatic configuration.
     Returns:
-        matplotlib figure
+        - fig              [matplotlib.figure.Figure] : The generated plot figure.
     """
     # Filter data
-    df_plot = df[(np.abs(df['power_dbm'] - filter_power) < 0.1) & 
-                 (np.abs(df['frequencyMHz'] - filter_freq) < 1.0)].copy()
+    df_plot = df[(np.abs(df['power_dbm'] - filter_power) < 0.1) & (np.abs(df['frequencyMHz'] - filter_freq) < 1.0)].copy()
     
     if len(df_plot) == 0:
         print("No data matching filters!")
@@ -568,39 +608,48 @@ def plot_distance_sweep_with_friis_prior(df, guide, mapping, filter_power, filte
     df_plot = df_plot.sort_values('distance')
     
     # Get posterior predictions
-    y_mean, y_lo, y_hi, _ = reg1.posterior_predictive(df_plot, guide, mapping, ns, tie_rx_to_tx)
-    y_true = torch.tensor(df_plot['rssi'].values, dtype=torch.float32)
+    (y_mean, y_lo, y_hi, _), _ = reg1.posterior_predictive(df_plot, guide, mapping, ns, tie_rx_to_tx=tie_rx_to_tx, learn_rssi_offset=learn_rssi_offset, force_monostatic=force_monostatic)
+    
+    y_true    = torch.tensor(df_plot['rssi'].values, dtype=torch.float32)
     distances = df_plot['distance'].values
     
-    # Compute Friis with PRIOR parameters (CORRECTED)
+    # Compute Friis with PRIOR parameters
     wavelength = 3e8 / (filter_freq * 1e6)  # meters
-    base_term_friis = -20 * np.log10(4 * np.pi * distances / wavelength)  # One-way path loss
     
-    # Match the model equation EXACTLY
-    friis_prior = (filter_power +  # P_TX
-                   6.0 +           # G_TX (prior mean)
-                   6.0 -           # G_RX = G_TX (if tie_rx_to_tx=True)
-                   2 * 1.0 +       # -2*C_L (cable loss, prior mean)
-                   2.0 * base_term_friis +  # beta * base_term (beta prior = 2.0)
-                   0.0)            # b_tag (prior mean = 0)
+    # Prior parameter values (from your model definition):
+    prior_GTX  = 6.0      # mu_GTX prior mean
+    prior_GRX  = 6.0      # = G_TX if tie_rx_to_tx=True
+    prior_CL   = 1.0      # mu_CL prior mean
+    prior_beta = 2.0      # beta prior mean
+    prior_RCS  = -5.0     # mu_RCS prior mean
     
-    # Create plot (rest as before)
+    # Path loss terms (forward + return)
+    L_forward = 20.0 * prior_beta * np.log10(distances) + 20.0 * np.log10(4.0 * np.pi / wavelength)
+    L_return = 20.0 * prior_beta * np.log10(distances) + 20.0 * np.log10(4.0 * np.pi / wavelength)
+    
+    # Full Friis equation
+    friis_prior = (filter_power +       # P_TX
+                   prior_GTX -          # G_TX
+                   prior_CL -           # C_L (TX cable loss)
+                   L_forward +          # -L_forward (note: already negative in Friis)
+                   prior_RCS -          # RCS_tag
+                   L_return +           # -L_return
+                   prior_GRX -          # G_RX
+                   prior_CL)            # -C_L (RX cable loss)
+    
+    # Create plot
     fig, ax = plt.subplots(figsize=(10, 6))
-    ax.scatter(distances, y_true.numpy(), s=40, alpha=0.7, 
-               edgecolors='k', linewidths=0.5, label=r'Observed', zorder=3)
-    ax.plot(distances, y_mean.numpy(), linewidth=2.5, color='blue',
-            label=r'Posterior predictive (mean)', zorder=2)
-    ax.fill_between(distances, y_lo.numpy(), y_hi.numpy(), 
-                     alpha=0.3, color='blue', label=r'95\% CI', zorder=1)
-    ax.plot(distances, friis_prior, linewidth=2, linestyle='--', color='orange',
-            label=r'Friis equation (prior params)', zorder=2, alpha=0.8)
+    ax.scatter(distances, y_true.numpy(), s=40, alpha=0.7, edgecolors='k', linewidths=0.5, label='Observed', zorder=3)
+    ax.plot(distances, y_mean.numpy(), linewidth=2.5, color='blue', label='Posterior predictive (mean)', zorder=2)
+    ax.fill_between(distances, y_lo.numpy(), y_hi.numpy(), alpha=0.3, color='blue', label='95% CI', zorder=1)
+    ax.plot(distances, friis_prior, linewidth=2, linestyle='--', color='orange', label='Friis equation (prior params)', zorder=2, alpha=0.8)
     
-    ax.set_xlabel(r'Distance (m)')
-    ax.set_ylabel(r'RSSI (dBm)')
-    ax.set_title(rf'RSSI vs Distance: $P_{{TX}}={filter_power:.1f}$ dBm, $f={filter_freq:.0f}$ MHz')
+    ax.set_xlabel('Distance [m]')
+    ax.set_ylabel('RSSI [dBm]')
+    ax.set_title(f'RSSI vs Distance: $P_{{TX}}={filter_power:.1f}$ dBm, $f={filter_freq:.0f}$ MHz')
     ax.legend(frameon=True, loc='best')
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
     
     return fig
-
+# =================================================================================================================================== #
