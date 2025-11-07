@@ -605,13 +605,20 @@ def plot_distance_sweep_with_friis_prior(df, guide, mapping, filter_power, filte
         return None
     
     # Sort by distance
-    df_plot = df_plot.sort_values('distance')
+    df_plot = df_plot.sort_values('distance').reset_index(drop=True)
+
+    print(f"DEBUG: Filtered df_plot has {len(df_plot)} rows")
     
     # Get posterior predictions
-    (y_mean, y_lo, y_hi, _), _ = reg1.posterior_predictive(df_plot, guide, mapping, ns, tie_rx_to_tx=tie_rx_to_tx, learn_rssi_offset=learn_rssi_offset, force_monostatic=force_monostatic)
+    (y_mean, y_lo, y_hi, _), _ = reg1.posterior_predictive(df_plot, guide, mapping, ns, tie_rx_to_tx=tie_rx_to_tx, learn_rssi_offset=learn_rssi_offset, force_monostatic=force_monostatic, keep_only_ant=None, require_tx_eq_rx=False)
     
     y_true    = torch.tensor(df_plot['rssi'].values, dtype=torch.float32)
     distances = df_plot['distance'].values
+
+    # Verify shapes match
+    print(f"DEBUG: distances.shape = {distances.shape}")
+    print(f"DEBUG: y_mean.shape = {y_mean.shape}")
+    print(f"DEBUG: y_true.shape = {y_true.shape}")
     
     # Compute Friis with PRIOR parameters
     wavelength = 3e8 / (filter_freq * 1e6)  # meters
