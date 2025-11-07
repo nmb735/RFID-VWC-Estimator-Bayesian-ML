@@ -1,190 +1,491 @@
-import torch, pyro, pandas as pd
-import pyro.distributions as dist
-from pyro.infer import SVI, Trace_ELBO, Predictive
-from pyro.optim import ClippedAdam
-from pyro.infer.autoguide import AutoNormal
-import matplotlib.pyplot as plt
-import numpy as np
+# =================================================================================================================================== #
+# ----------------------------------------------------------- DESCRIPTION ----------------------------------------------------------- #
+# Bayesian Friis-like two-way (backscatter) model for RFID with monostatic default (same antenna acts as TX and RX). It corresponds   #
+# to a probabilistic model that captures the relationship between RSSI measurements and various factors such as transmit power,       #
+# antenna gains, cable losses, tag radar cross-section (RCS), and distance. The model incorporates uncertainty through the use of     #
+# probabilistic distributions, allowing for robust inference of the underlying parameters. It supports both monostatic and bistatic   #
+# configurations, with options to tie RX antenna parameters to TX antenna parameters for monostatic setups. The model is implemented  #
+# using the Pyro probabilistic programming framework, enabling efficient variational inference for parameter estimation.              #
+# =================================================================================================================================== #
+
+
+
+# =================================================================================================================================== #
+# --------------------------------------------------------- EXTERNAL IMPORTS -------------------------------------------------------- #
+import torch                                    # PyTorch: tensor computing library.                                                  #
+import pyro                                     # Probabilistic programming library built on PyTorch.                                 #
+import pandas               as     pd           # Data manipulation library.                                                          #
+import numpy                as     np           # Numerical computing library.                                                        #
+import pyro.distributions   as     dist         # Probabilistic distributions (Normal, StudentT, etc.).                               #
+import pyro.poutine         as     poutine      # Pyro's effect handling library (for tracing, etc.).                                 #
+from   pyro.infer           import SVI          # Stochastic Variational Inference engine.                                            #
+from   pyro.infer           import Trace_ELBO   # Stochastic Variational Inference with ELBO loss.                                    #
+from   pyro.infer           import Predictive   # For prior/posterior predictive sampling.                                            #
+from   pyro.optim           import ClippedAdam  # Adam Optimizer with gradient clipping support.                                      #                       
+from   pyro.infer.autoguide import AutoNormal   # AutoNormal guide for variational inference.                                         #
+# =================================================================================================================================== #
+
+
+
+# =================================================================================================================================== #
+# ----------------------------------------------------------- CONFIGURATION --------------------------------------------------------- #
+EPS = 1e-6 # Small constant to prevent log(0) or division by zero.                                                                    #
+# =================================================================================================================================== #
+
+
+
+# =================================================================================================================================== #
+# ---------------------------------------------------------- REGRESSION MODEL ------------------------------------------------------- #
 
 # =========================================================
-# Data preparation
+# (NEW) Filtering helper: keep only rows from one RX antenna
+#   - Monostatic: filters by df['antenna'] == keep_only_ant
+#   - Bistatic:   filters by df['rx_ant'] == keep_only_ant
+#   - If you also want to force TX==RX for monostatic-only data
+#     in a bistatic table, set require_tx_eq_rx=True.
 # =========================================================
-def make_tensors(df, antenna_to_idx=None, tag_to_idx=None):
-    y_rssi   = torch.tensor(df['rssi'].values,        dtype=torch.float32)
-    ptx_meas = torch.tensor(df['power_dbm'].values,   dtype=torch.float32)
-    lam      = torch.tensor(df['lambda'].values,      dtype=torch.float32)
-    D        = torch.tensor(df['distance'].values,    dtype=torch.float32)
+def _filter_df_for_antenna(df, keep_only_ant=None, force_monostatic=False, require_tx_eq_rx=False):
+    """
+    Filtering helper function that returns a filtered dataframe containing only rows
+    corresponding to a specific antenna (keep_only_ant).
 
-    # dB loss term (one-way). Beta will learn ~2 for backscatter round-trip.
-    base_term = -20.0 * torch.log10(4.0 * torch.pi * D / lam)
+    Parameters:
+        - df               [pd.DataFrame] : Input dataframe containing measurement data.
+        - keep_only_ant    [int or None]  : Antenna identifier to filter by.
+        - force_monostatic [bool]         : If True, treats the data as monostatic even if bistatic columns exist.
+        - require_tx_eq_rx [bool]         : If True and in bistatic mode, also requires tx_ant == keep_only_ant.
 
-    # Antenna index mapping
-    if antenna_to_idx is None:
-        ants = pd.Categorical(df["antenna"])
-        antenna_idx = torch.tensor(ants.codes, dtype=torch.long)
-        A = len(ants.categories)
-        antenna_to_idx = {cat: i for i, cat in enumerate(ants.categories)}
+    Returns:
+        - pd.DataFrame : Filtered dataframe containing only rows for the specified antenna.
+    """
+    if keep_only_ant is None:
+        return df.copy()
+
+    df2 = df.copy()
+
+    if force_monostatic or (('antenna' in df2.columns) and ('rx_ant' not in df2.columns)):
+        df2 = df2[df2['antenna'] == keep_only_ant]
     else:
-        antenna_idx = torch.tensor([antenna_to_idx[a] for a in df["antenna"]], dtype=torch.long)
-        A = len(set(antenna_to_idx.values()))
+        df2 = df2[df2['rx_ant'] == keep_only_ant]
+        if require_tx_eq_rx and ('tx_ant' in df2.columns):
+            df2 = df2[df2['tx_ant'] == keep_only_ant]
 
-    # Tag index mapping (use EPC or tag_name)
+    if df2.empty:
+        raise ValueError(f"No rows remain after filtering for antenna={keep_only_ant}.")
+    return df2
+
+
+def make_tensors(df, tx_map=None, rx_map=None, tag_map=None, force_monostatic=False):
+    """
+    Data preparation function to convert dataframe columns into tensors.
+
+    Parameters:
+        - df               [pd.DataFrame] : Input dataframe containing measurement data.
+        - tx_map           [dict or None] : Optional mapping from TX antenna IDs to indices.
+        - rx_map           [dict or None] : Optional mapping from RX antenna IDs to indices.
+        - tag_map          [dict or None] : Optional mapping from tag IDs to indices.
+        - force_monostatic [bool]         : If True, treats the data as monostatic even if bistatic columns exist.
+    Returns:
+        - y_rssi        [torch.Tensor] : Tensor of RSSI measurements.
+        - ptx_meas      [torch.Tensor] : Tensor of measured transmit powers (dBm).
+        - lam           [torch.Tensor] : Tensor of wavelengths (meters).
+        - R             [torch.Tensor] : Tensor of distances (meters).
+        - tx_idx        [torch.Tensor] : Tensor of TX antenna indices.
+        - TXA           [int]          : Number of unique TX antennas.
+        - rx_idx        [torch.Tensor] : Tensor of RX antenna indices.
+        - RXA           [int]          : Number of unique RX antennas.
+        - tag_idx       [torch.Tensor] : Tensor of tag indices.
+        - T             [int]          : Number of unique tags.
+        - meta          [dict]         : Metadata including mappings and counts.
+    """
+    y_rssi   = torch.tensor(df['rssi'].values,      dtype=torch.float32)
+    ptx_meas = torch.tensor(df['power_dbm'].values, dtype=torch.float32)
+    lam      = torch.tensor(df['lambda'].values,    dtype=torch.float32)
+    R        = torch.tensor(df['distance'].values,  dtype=torch.float32).clamp_min(EPS)
+
+    monostatic = force_monostatic or (('antenna' in df.columns) and ('tx_ant' not in df.columns) and ('rx_ant' not in df.columns))
+
+    if monostatic:
+        col = 'antenna'
+        if tx_map is None:
+            ant_cat = pd.Categorical(df[col])
+            ant_idx = torch.tensor(ant_cat.codes, dtype=torch.long)
+            A = len(ant_cat.categories)
+            tx_map = {c:i for i,c in enumerate(ant_cat.categories)}
+        else:
+            ant_idx = torch.tensor([tx_map[a] for a in df[col]], dtype=torch.long)
+            A       = len(set(tx_map.values()))
+
+        tx_idx, rx_idx = ant_idx, ant_idx
+        TXA,    RXA    = A, A
+        tx_map_out     = tx_map
+        rx_map_out     = tx_map
+    else:
+        # Bistatic mode
+        # TX antenna
+        if tx_map is None:
+            tx_cat     = pd.Categorical(df["tx_ant"])
+            tx_idx     = torch.tensor(tx_cat.codes, dtype=torch.long)
+            TXA        = len(tx_cat.categories)
+            tx_map_out = {c:i for i,c in enumerate(tx_cat.categories)}
+        else:
+            tx_idx     = torch.tensor([tx_map[a] for a in df["tx_ant"]], dtype=torch.long)
+            TXA        = len(set(tx_map.values()))
+            tx_map_out = tx_map
+        # RX antenna
+        if rx_map is None:
+            rx_cat     = pd.Categorical(df["rx_ant"])
+            rx_idx     = torch.tensor(rx_cat.codes, dtype=torch.long)
+            RXA        = len(rx_cat.categories)
+            rx_map_out = {c:i for i,c in enumerate(rx_cat.categories)}
+        else:
+            rx_idx     = torch.tensor([rx_map[a] for a in df["rx_ant"]], dtype=torch.long)
+            RXA        = len(set(rx_map.values()))
+            rx_map_out = rx_map
+
+    # Tag index
     tag_key = "EPC" if "EPC" in df.columns else "tag_name"
-    if tag_to_idx is None:
-        tags = pd.Categorical(df[tag_key])
-        tag_idx = torch.tensor(tags.codes, dtype=torch.long)
-        T = len(tags.categories)
-        tag_to_idx = {cat: i for i, cat in enumerate(tags.categories)}
+    if tag_map is None:
+        tg_cat      = pd.Categorical(df[tag_key])
+        tag_idx     = torch.tensor(tg_cat.codes, dtype=torch.long)
+        T           = len(tg_cat.categories)
+        tag_map_out = {c:i for i,c in enumerate(tg_cat.categories)}
     else:
-        tag_idx = torch.tensor([tag_to_idx[t] for t in df[tag_key]], dtype=torch.long)
-        T = len(set(tag_to_idx.values()))
+        tag_idx     = torch.tensor([tag_map[t] for t in df[tag_key]], dtype=torch.long)
+        T           = len(set(tag_map.values()))
+        tag_map_out = tag_map
 
-    return y_rssi, ptx_meas, base_term, antenna_idx, A, antenna_to_idx, tag_idx, T, tag_to_idx
+    meta = dict(monostatic=monostatic, TXA=TXA, RXA=RXA, T=T, tx_map=tx_map_out, rx_map=rx_map_out, tag_map=tag_map_out)
 
-# =========================================================
-# Model
-# =========================================================
-def model(y_rssi, ptx_meas, base_term, antenna_idx, A, tag_idx, T,
-          obs_sigma=0.1, ptx_sigma=1.0, tie_rx_to_tx=True):
-    N = ptx_meas.shape[0]
+    return y_rssi, ptx_meas, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, meta
 
-    # ----- Hyperpriors -----
-    # Antenna TX gain (per antenna), centered near datasheet 6±2 dBi
+
+def model(y_rssi, ptx_meas, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, tie_rx_to_tx=True, learn_rssi_offset=True):
+    """
+    Probabilistic model for two-way Friis backscatter with path-loss exponent on distance.
+
+    Parameters:
+        - y_rssi            [torch.Tensor] : Tensor of RSSI measurements.
+        - ptx_meas          [torch.Tensor] : Tensor of measured transmit powers (dBm).
+        - lam               [torch.Tensor] : Tensor of wavelengths (meters).
+        - R                 [torch.Tensor] : Tensor of distances (meters).
+        - tx_idx            [torch.Tensor] : Tensor of TX antenna indices.
+        - TXA               [int]          : Number of unique TX antennas.
+        - rx_idx            [torch.Tensor] : Tensor of RX antenna indices.
+        - RXA               [int]          : Number of unique RX antennas.
+        - tag_idx           [torch.Tensor] : Tensor of tag indices.
+        - T                 [int]          : Number of unique tags.
+        - tie_rx_to_tx      [bool]         : If True, RX antenna gains tied to TX gains (monostatic).
+        - learn_rssi_offset [bool]         : If True, learn per-RX RSSI offset parameters.
+    
+    Returns:
+        - None : The function defines the probabilistic model using Pyro's sampling primitives.
+    """
+    N = ptx_meas.shape[0] # Number of measurements
+
+    # Antenna gains [dBi]
     mu_gtx    = pyro.sample("mu_GTX",    dist.Normal(torch.tensor(6.0), torch.tensor(2.0)))
     sigma_gtx = pyro.sample("sigma_GTX", dist.HalfNormal(torch.tensor(2.0)))
 
-    # Antenna cable loss (per antenna), center with your VNA later (1±2 dB as placeholder)
-    mu_cl     = pyro.sample("mu_CL",     dist.Normal(torch.tensor(1.0), torch.tensor(2.0)))
-    sigma_cl  = pyro.sample("sigma_CL",  dist.HalfNormal(torch.tensor(2.0)))
+    if tie_rx_to_tx:
+        mu_grx, sigma_grx = mu_gtx, sigma_gtx
+    else:
+        mu_grx    = pyro.sample("mu_GRX",    dist.Normal(torch.tensor(6.0), torch.tensor(2.0)))
+        sigma_grx = pyro.sample("sigma_GRX", dist.HalfNormal(torch.tensor(2.0)))
 
-    # Optional separate reader RX gain (per antenna)
-    if not tie_rx_to_tx:
-        mu_grx    = pyro.sample("mu_GRX",    dist.Normal(torch.tensor(0.0), torch.tensor(3.0)))
-        sigma_grx = pyro.sample("sigma_GRX", dist.HalfNormal(torch.tensor(3.0)))
+    # Cable loss per antenna [dB]
+    mu_CL     = pyro.sample("mu_CL",     dist.Normal(torch.tensor(3.0), torch.tensor(2.5)))
+    sigma_CL  = pyro.sample("sigma_CL",  dist.HalfNormal(torch.tensor(2.5)))
 
-    # Tag random effects (absorb σ_eff, polarization mismatch, etc.)
-    sigma_tag = pyro.sample("sigma_tag", dist.HalfNormal(torch.tensor(5.0)))  # wide at first
+    # Path-loss exponent β (distance only)
+    beta = pyro.sample("beta", dist.Normal(torch.tensor(2.0), torch.tensor(0.3)))
 
-    # Two-way coefficient ~ 2 (forward + return)
-    beta = pyro.sample("beta", dist.Normal(torch.tensor(2.0), torch.tensor(0.5)))
-
-    # ----- Plates -----
-    with pyro.plate("antenna_plate", A):
-        G_TX = pyro.sample("G_TX", dist.Normal(mu_gtx, sigma_gtx))  # per antenna
-        C_L  = pyro.sample("C_L",  dist.Normal(mu_cl,  sigma_cl))   # per antenna
-        if not tie_rx_to_tx:
-            G_RX = pyro.sample("G_RX", dist.Normal(mu_grx, sigma_grx))  # per antenna
-
+    # Tag RCS [dBsm]: per-tag around a mean
+    mu_RCS    = pyro.sample("mu_RCS",    dist.Normal(torch.tensor(-5.0), torch.tensor(5.0)))
+    sigma_RCS = pyro.sample("sigma_RCS", dist.HalfNormal(torch.tensor(3.0)))
     with pyro.plate("tag_plate", T):
-        b_tag = pyro.sample("b_tag", dist.Normal(torch.tensor(0.0), sigma_tag))  # per tag offset (dB)
+        RCS_tag = pyro.sample("RCS_tag", dist.Normal(mu_RCS, sigma_RCS))
 
-    # Per-measurement latent "true" TX power (around instrument setting)
-    with pyro.plate("data_plate", N):
-        P_TX_true = pyro.sample("P_TX_true", dist.Normal(ptx_meas, ptx_sigma))
+    # Per-antenna params
+    with pyro.plate("tx_ant_plate", TXA):
+        G_TX = pyro.sample("G_TX", dist.Normal(mu_gtx, sigma_gtx))
+        C_TX = pyro.sample("C_TX", dist.Normal(mu_CL,  sigma_CL))
 
-        gtx_i = G_TX.index_select(0, antenna_idx)
-        cl_i  = C_L.index_select(0,  antenna_idx)
+    with pyro.plate("rx_ant_plate", RXA):
         if tie_rx_to_tx:
-            grx_i = gtx_i
+            G_RX = G_TX
         else:
-            grx_i = G_RX.index_select(0, antenna_idx)
+            G_RX = pyro.sample("G_RX", dist.Normal(mu_grx, sigma_grx))
+        C_RX = pyro.sample("C_RX", dist.Normal(mu_CL,  sigma_CL))
 
-        btag_i = b_tag.index_select(0, tag_idx)
+    # Reader RSSI per-RX offset (to absorb arbitrary scale/offset)
+    if learn_rssi_offset:
+        with pyro.plate("rx_cal_plate", RXA):
+            alpha_rx = pyro.sample("alpha_rx", dist.Normal(torch.tensor(0.0), torch.tensor(3.0)))
+    else:
+        alpha_rx = torch.zeros(RXA)
 
-        # Mean received power (dBm)
-        mu = P_TX_true + gtx_i + grx_i - 2.0 * cl_i + beta * base_term + btag_i
+    # Likelihood
+    nu        = pyro.sample("nu_df", dist.Gamma(torch.tensor(2.0), torch.tensor(1.0))) + 1.0
+    sigma_obs = pyro.sample("sigma_obs", dist.HalfNormal(torch.tensor(2.0)))
 
-        pyro.sample("y", dist.Normal(mu, obs_sigma), obs=y_rssi)
+    # Per-measurement "true" TX power (allow calibration noise)
+    with pyro.plate("data_plate", N):
+        P_TX_true = pyro.sample("P_TX_true", dist.Normal(ptx_meas, torch.tensor(0.75)))
 
-# =========================================================
-# Fit / Predict
-# =========================================================
-def fit(df, num_steps=5000, lr=5e-3, seed=0, tie_rx_to_tx=True):
-    pyro.set_rng_seed(seed)
-    pyro.clear_param_store()
-    y, ptx, base, ant_idx, A, ant_map, tag_idx, T, tag_map = make_tensors(df)
+        gtx  = G_TX.index_select(0, tx_idx)
+        grx  = G_RX.index_select(0, rx_idx)
+        ctx  = C_TX.index_select(0, tx_idx)
+        crx  = C_RX.index_select(0, rx_idx)
+        rcs  = RCS_tag.index_select(0, tag_idx)
+        a_rx = alpha_rx.index_select(0, rx_idx)
 
-    guide = AutoNormal(lambda: model(y, ptx, base, ant_idx, A, tag_idx, T, tie_rx_to_tx=tie_rx_to_tx))
-    svi = SVI(lambda: model(y, ptx, base, ant_idx, A, tag_idx, T, tie_rx_to_tx=tie_rx_to_tx),
-              guide, ClippedAdam({"lr": lr}), Trace_ELBO())
+        # Two-way Friis backscatter with β on distance only:
+        loss_dist = 40.0 * beta * torch.log10(R)
+        loss_freq = 40.0 * torch.log10(4.0 * torch.pi / lam)
+        mu_pr_dbm = P_TX_true + gtx - ctx + grx - crx + rcs - (loss_dist + loss_freq)
+
+        # Map to reader RSSI units (offset per RX)
+        mu_rssi = a_rx + mu_pr_dbm
+
+        pyro.sample("y", dist.StudentT(nu, mu_rssi, sigma_obs), obs=y_rssi)
+
+
+def fit(df, num_steps=4000, lr=5e-3, seed=0, tie_rx_to_tx=True, learn_rssi_offset=True, force_monostatic=False, keep_only_ant=None, require_tx_eq_rx=False, tx_map=None, rx_map=None, tag_map=None, clear_params=True):
+    """
+    Fit the two-way Friis backscatter model to the provided dataframe using SVI.
+
+    Parameters:
+        - df                [pd.DataFrame] : Input dataframe containing measurement data.
+        - num_steps         [int]          : Number of SVI optimization steps.
+        - lr                [float]        : Learning rate for the optimizer.
+        - seed              [int]          : Random seed for reproducibility.
+        - tie_rx_to_tx      [bool]         : If True, RX antenna gains tied to TX gains (monostatic).
+        - learn_rssi_offset [bool]         : If True, learn per-RX RSSI offset parameters.
+        - force_monostatic  [bool]         : If True, treats the data as monostatic even if bistatic columns exist.
+        - keep_only_ant     [int or None]  : Antenna identifier to filter by.
+        - require_tx_eq_rx  [bool]         : If True and in bistatic mode, also requires tx_ant == keep_only_ant.
+        - tx_map            [dict or None] : Optional mapping from TX antenna IDs to indices.
+        - rx_map            [dict or None] : Optional mapping from RX antenna IDs to indices.
+        - tag_map           [dict or None] : Optional mapping from tag IDs to indices.
+        - clear_params      [bool]         : If True, clears the Pyro parameter store before fitting.
+
+    Returns:
+        - guide        [AutoNormal]            : Trained variational guide.
+        - mapping      [dict]                  : Metadata including mappings and counts.
+        - tensors      [tuple of torch.Tensor] : Tensors used in the model.
+    """    
+    if clear_params:
+        pyro.set_rng_seed(seed)
+        pyro.clear_param_store()
+    
+    df_use = _filter_df_for_antenna(df, keep_only_ant, force_monostatic, require_tx_eq_rx)
+
+    y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, meta = make_tensors(df_use, tx_map=tx_map, rx_map=rx_map, tag_map=tag_map, force_monostatic=force_monostatic)
+
+    _model = lambda: model(y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, tie_rx_to_tx=tie_rx_to_tx, learn_rssi_offset=learn_rssi_offset)
+    guide  = AutoNormal(_model)
+    svi    = SVI(_model, guide, ClippedAdam({"lr": lr}), Trace_ELBO())
 
     for step in range(num_steps):
         loss = svi.step()
-        if step % 500 == 0:
+        if (step % 500) == 0:
             print(f"[{step:04d}] ELBO: {loss:.2f}")
 
-    return guide, {"antenna": ant_map, "tag": tag_map, "A": A, "T": T}, (y, ptx, base, ant_idx, tag_idx)
+    mapping = dict(tx=meta["tx_map"], rx=meta["rx_map"], tag=meta["tag_map"], TXA=meta["TXA"], RXA=meta["RXA"], T=meta["T"], monostatic=meta["monostatic"], keep_only_ant=keep_only_ant, require_tx_eq_rx=require_tx_eq_rx, force_monostatic=force_monostatic)
+    tensors = (y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T)
+    return guide, mapping, tensors
 
+
+def friis_two_way_dbm(P_tx, Gt, Ct, Gr, Cr, RCS_dbsm, R, lam, beta):
+    """
+    Compute the deterministic two-way Friis backscatter received power in dBm.
+
+    Parameters:
+        - P_tx        [torch.Tensor] : Transmit power (dBm).
+        - Gt          [torch.Tensor] : TX antenna gain (dBi).
+        - Ct          [torch.Tensor] : TX cable loss (dB).
+        - Gr          [torch.Tensor] : RX antenna gain (dBi).
+        - Cr          [torch.Tensor] : RX cable loss (dB).
+        - RCS_dbsm    [torch.Tensor] : Tag radar cross-section (dBsm).
+        - R           [torch.Tensor] : Distance (meters).
+        - lam         [torch.Tensor] : Wavelength (meters).
+        - beta        [torch.Tensor] : Path-loss exponent on distance.
+    Returns:
+        - pr_dbm      [torch.Tensor] : Received power in dBm.
+    """
+    loss_dist = 40.0 * beta * torch.log10(R.clamp_min(EPS))
+    loss_freq = 40.0 * torch.log10(4.0 * torch.pi / lam.clamp_min(EPS))
+    return P_tx + Gt - Ct + Gr - Cr + RCS_dbsm - (loss_dist + loss_freq)
+
+
+# =========================================================
+# Posterior predictive
+#   NEW: keep_only_ant parameter mirrors fit() filtering.
+# Returns (y_mean, y_lo, y_hi, y_samples), AND physics-only
+# Pr_dBm posterior (without RSSI offset/noise).
+# =========================================================
 @torch.no_grad()
-def posterior_predictive(df, guide, mapping, ns=500, tie_rx_to_tx=True):
-    import pyro.poutine as poutine
-    
-    # IMPORTANT: Recompute base_term for the NEW data
-    y, ptx, base, ant_idx, A, _, tag_idx, T, _ = make_tensors(
-        df, mapping["antenna"], mapping["tag"]
-    )
-    N_new = ptx.shape[0]
-    
-    # Rest of the function stays the same...
-    global_params = ["mu_GTX", "sigma_GTX", "mu_CL", "sigma_CL", "sigma_tag", "beta",
-                     "G_TX", "C_L", "b_tag"]
+def posterior_predictive(df, guide, mapping, ns=500, tie_rx_to_tx=True, learn_rssi_offset=True, force_monostatic=None, keep_only_ant=None, require_tx_eq_rx=None):
+    """
+    Generate posterior predictive samples from the fitted model.
+
+    Parameters:
+        - df                [pd.DataFrame] : Input dataframe containing measurement data.
+        - guide             [AutoNormal]   : Trained variational guide.
+        - mapping           [dict]         : Metadata including mappings and counts.
+        - ns                [int]          : Number of posterior samples to draw.
+        - tie_rx_to_tx      [bool]         : If True, RX antenna gains tied to TX gains (monostatic).
+        - learn_rssi_offset [bool]         : If True, learn per-RX RSSI offset parameters.
+        - force_monostatic  [bool or None] : If True, treats the data as monostatic even if bistatic columns exist.
+        - keep_only_ant     [int or None]  : Antenna identifier to filter by.
+        - require_tx_eq_rx  [bool or None] : If True and in bistatic mode, also requires tx_ant == keep_only_ant.
+
+    Returns:
+        - (y_mean, y_lo, y_hi, y_samples) [tuple] : Posterior predictive summaries for RSSI.
+    """
+
+    if force_monostatic is None:  force_monostatic  = mapping.get("force_monostatic", False)
+    if keep_only_ant    is None:  keep_only_ant     = mapping.get("keep_only_ant", None)
+    if require_tx_eq_rx is None:  require_tx_eq_rx  = mapping.get("require_tx_eq_rx", False)
+
+    df_use = _filter_df_for_antenna(df, keep_only_ant, force_monostatic, require_tx_eq_rx)
+
+    y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, _ = make_tensors(df_use, mapping["tx"], mapping["rx"], mapping["tag"], force_monostatic=force_monostatic)
+
+    # Names to extract from guide
+    wanted = {
+        "mu_GTX","sigma_GTX","mu_CL","sigma_CL","beta","mu_RCS","sigma_RCS",
+        "G_TX","C_TX","C_RX","RCS_tag","nu_df","sigma_obs"
+    }
     if not tie_rx_to_tx:
-        global_params.extend(["mu_GRX", "sigma_GRX", "G_RX"])
-    
-    posterior_samples = []
+        wanted |= {"mu_GRX","sigma_GRX","G_RX"}
+    if learn_rssi_offset:
+        wanted |= {"alpha_rx"}
+
+    pr_samples = []
+    y_samples  = []
+
     for _ in range(ns):
-        guide_trace = poutine.trace(guide).get_trace()
-        sample_dict = {name: guide_trace.nodes[name]["value"] 
-                      for name in global_params 
-                      if name in guide_trace.nodes}
-        posterior_samples.append(sample_dict)
-    
-    predictions = []
-    for sample_dict in posterior_samples:
-        conditioned_model = poutine.condition(
-            lambda: model(y_rssi=None, ptx_meas=ptx, base_term=base,  # ← base is recomputed
-                         antenna_idx=ant_idx, A=A, tag_idx=tag_idx, T=T,
-                         tie_rx_to_tx=tie_rx_to_tx),
-            data=sample_dict
-        )
-        trace = poutine.trace(conditioned_model).get_trace()
-        predictions.append(trace.nodes["y"]["value"])
-    
-    y_s = torch.stack(predictions)
-    y_mean = y_s.mean(0)
-    y_lo = y_s.kthvalue(int(0.025 * ns), 0).values
-    y_hi = y_s.kthvalue(int(0.975 * ns), 0).values
-    
-    return y_mean, y_lo, y_hi, y_s
+        tr = poutine.trace(guide).get_trace()
+        s  = {k: tr.nodes[k]["value"] for k in wanted if k in tr.nodes}
+
+        # Deterministic mean in dBm (physics only)
+        G_TX = s["G_TX"]; C_TX = s["C_TX"]; C_RX = s["C_RX"]; RCS = s["RCS_tag"]
+        G_RX = G_TX if tie_rx_to_tx else s["G_RX"]
+        beta = tr.nodes["beta"]["value"]
+
+        gtx = G_TX.index_select(0, tx_idx)
+        grx = G_RX.index_select(0, rx_idx)
+        ctx = C_TX.index_select(0, tx_idx)
+        crx = C_RX.index_select(0, rx_idx)
+        rcs = RCS.index_select(0, tag_idx)
+
+        mu_pr_dbm = friis_two_way_dbm(ptx, gtx, ctx, grx, crx, rcs, R, lam, beta)
+        pr_samples.append(mu_pr_dbm)
+
+        # Map to RSSI and add noise (posterior predictive)
+        if learn_rssi_offset and ("alpha_rx" in s):
+            a_rx = s["alpha_rx"].index_select(0, rx_idx)
+        else:
+            a_rx = torch.zeros_like(mu_pr_dbm)
+
+        nu      = tr.nodes["nu_df"]["value"]
+        sig     = tr.nodes["sigma_obs"]["value"]
+        mu_rssi = a_rx + mu_pr_dbm
+        y_draw  = dist.StudentT(nu, mu_rssi, sig).sample()
+        y_samples.append(y_draw)
+
+    pr_stack = torch.stack(pr_samples)   # (ns, N)
+    y_stack  = torch.stack(y_samples)    # (ns, N)
+
+    def ci(stack):
+        ns_ = stack.shape[0]
+        lo  = stack.kthvalue(int(0.025 * ns_), dim=0).values
+        hi  = stack.kthvalue(int(0.975 * ns_), dim=0).values
+        return stack.mean(0), lo, hi
+
+    pr_mean, pr_lo, pr_hi = ci(pr_stack)
+    y_mean, y_lo, y_hi    = ci(y_stack)
+
+    return (y_mean, y_lo, y_hi, y_stack), (pr_mean, pr_lo, pr_hi, pr_stack)
+
 
 @torch.no_grad()
-def prior_predictive(df, mapping=None, ns=500, tie_rx_to_tx=True):
-    # Sample from the prior (no guide). Useful for prior vs posterior plots.
-    y, ptx, base, ant_idx, A, ant_map, tag_idx, T, tag_map = make_tensors(df, None if mapping is None else mapping["antenna"],
-                                                                          None if mapping is None else mapping["tag"])
-    pred = Predictive(lambda: model(y_rssi=None, ptx_meas=ptx, base_term=base,
-                                    antenna_idx=ant_idx, A=A, tag_idx=tag_idx, T=T,
-                                    tie_rx_to_tx=tie_rx_to_tx),
-                      num_samples=ns)()
-    return pred  # contains prior draws for parameters and y
+def prior_predictive(df, mapping=None, ns=500, tie_rx_to_tx=True, learn_rssi_offset=True, force_monostatic=False, keep_only_ant=None, require_tx_eq_rx=False):
+    """
+    Generate prior predictive samples from the model.
+
+    Parameters:
+        - df                [pd.DataFrame] : Input dataframe containing measurement data.
+        - mapping           [dict or None] : Optional metadata including mappings and counts.
+        - ns                [int]          : Number of prior samples to draw.
+        - tie_rx_to_tx      [bool]         : If True, RX antenna gains tied to TX gains (monostatic).
+        - learn_rssi_offset [bool]         : If True, learn per-RX RSSI offset parameters.
+        - force_monostatic  [bool]         : If True, treats the data as monostatic even if bistatic columns exist.
+        - keep_only_ant     [int or None]  : Antenna identifier to filter by.
+        - require_tx_eq_rx  [bool]         : If True and in bistatic mode, also requires tx_ant == keep_only_ant.
+
+    Returns:
+        - pred [torch.Tensor] : Prior predictive samples.
+    """
+    df_use = _filter_df_for_antenna(df, keep_only_ant, force_monostatic, require_tx_eq_rx)
+
+    if mapping is None:
+        y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, _ = make_tensors(df_use, None, None, None, force_monostatic=force_monostatic)
+    else:
+        y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, _ = make_tensors(df_use, mapping["tx"], mapping["rx"], mapping["tag"], force_monostatic=force_monostatic)
+
+    pred = Predictive(lambda: model(y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, tie_rx_to_tx=tie_rx_to_tx, learn_rssi_offset=learn_rssi_offset), num_samples=ns)()
+    return pred
+
 
 @torch.no_grad()
-def summarize_posterior_params(guide, params=("beta","mu_GTX","sigma_GTX","mu_CL","sigma_CL","sigma_tag")):
-    summ = {}
-    for p in params:
-        loc = pyro.param(f"{p}_loc").detach().cpu().item() if f"{p}_loc" in pyro.get_param_store() else None
-        scale = pyro.param(f"{p}_scale").detach().cpu().item() if f"{p}_scale" in pyro.get_param_store() else None
-        summ[p] = {"mean": loc, "sd": scale}
+def summarize_posterior_params(param_names=None):
+    """
+    Summarize the posterior means and standard deviations of model parameters.
+
+    Parameters:
+        - param_names [list or None] : List of parameter names to summarize. If None, uses default set.
+    
+    Returns:
+        - summ [dict] : Dictionary with parameter names as keys and their mean and sd as values.
+    """
+    if param_names is None:
+        param_names = ("beta","mu_GTX","sigma_GTX","mu_CL","sigma_CL","mu_RCS","sigma_RCS","sigma_obs","nu_df")
+    summ  = {}
+    store = pyro.get_param_store()
+    for p in param_names:
+        loc     = store.get(f"{p}_loc", None)
+        scale   = store.get(f"{p}_scale", None)
+        summ[p] = {
+            "mean": None if loc is None else float(loc.detach().cpu()),
+            "sd":   None if scale is None else float(scale.detach().cpu()),
+        }
     return summ
 
+
 def validation_metrics(y_true, y_mean, y_lo, y_hi):
+    """
+    Compute validation metrics: MAE, RMSE, PICP_95.
+
+    Parameters:
+        - y_true [torch.Tensor] : True RSSI values.
+        - y_mean [torch.Tensor] : Predicted mean RSSI values.
+        - y_lo   [torch.Tensor] : Lower bound of 95% credible interval.
+        - y_hi   [torch.Tensor] : Upper bound of 95% credible interval.
+
+    Returns:
+        - metrics [dict] : Dictionary containing MAE, RMSE, and PICP_95.
+    """
     y_true = y_true.detach().cpu().numpy()
     y_mean = y_mean.detach().cpu().numpy()
     y_lo   = y_lo.detach().cpu().numpy()
     y_hi   = y_hi.detach().cpu().numpy()
+    resid  = y_true - y_mean
+    mae    = np.mean(np.abs(resid))
+    rmse   = np.sqrt(np.mean(resid**2))
+    picp95 = np.mean((y_true >= y_lo) & (y_true <= y_hi))
 
-    resid = y_true - y_mean
-    mae   = np.mean(np.abs(resid))
-    rmse  = np.sqrt(np.mean(resid**2))
-    within95 = np.mean((y_true >= y_lo) & (y_true <= y_hi))
-    return {"MAE": mae, "RMSE": rmse, "PICP_95": within95}
+    return {"MAE": mae, "RMSE": rmse, "PICP_95": picp95}
+# =================================================================================================================================== #
