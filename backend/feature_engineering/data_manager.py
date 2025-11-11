@@ -8,6 +8,7 @@
 # --------------------------------------------------------- EXTERNAL IMPORTS -------------------------------------------------------- #
 import os                                       # Operating system dependent functionality.                                           #
 import re                                       # Regular expression operations.                                                      #
+import pickle                                   # Python object serialization.                                                        #
 import pandas          as pd                    # Data manipulation and analysis.                                                     #
 import numpy           as np                    # Mathematical functions.                                                             #
 import scipy.constants as sc                    # Physical and mathematical constants.                                                #
@@ -139,7 +140,8 @@ def process_file(file_path, data_list) -> None:                                 
                 'phase': row['phase'],                                                                                                #
                 'channel': row['channel'],                                                                                            #
                 'frequencyHz': frequency_hz,                                                                                          #
-                'frequencyMHz': frequency_mhz,                                                                                        #
+                'frequencyMHz': frequency_mhz,                                                                                        #                                       
+                'lambda': get_lambda(frequency_hz),                                                                                   #
                 'antenna': row['antenna'],                                                                                            #
                 'distance': distance,                                                                                                 #
                 'obstacle': obstacle,                                                                                                 #
@@ -153,7 +155,7 @@ def process_file(file_path, data_list) -> None:                                 
         print(f"Error processing {file_path}: {e}")                                                                                   #
 # ----------------------------------------------------------------------------------------------------------------------------------- #
                                                                                                                                       #
-def load_measurements(data_directory:str) -> pd.DataFrame:                                                                            #
+def load_measurements(data_directory:str, create_pickle:bool) -> pd.DataFrame:                                                        #
     """                                                                                                                               #
     Load real dataset (measurements) from the obtained CSV files in the specified directory.                                          #
                                                                                                                                       # 
@@ -176,6 +178,12 @@ def load_measurements(data_directory:str) -> pd.DataFrame:                      
                                                                                                                                       #
     # STEP 4: Convert the list of data points to a DataFrame                                                                          #
     measurements_df = pd.DataFrame(all_data)                                                                                          #
+                                                                                                                                      #
+    # STEP 5: Optionally, create a pickle file for faster future loading                                                              #
+    if create_pickle:                                                                                                                 #
+        pickle_path = os.path.join(data_directory, 'measurements.pkl')                                                                #
+        with open(pickle_path, 'wb') as f:                                                                                            #
+            pickle.dump(measurements_df, f)                                                                                           #
                                                                                                                                       #
     return measurements_df                                                                                                            #
 # =================================================================================================================================== #
