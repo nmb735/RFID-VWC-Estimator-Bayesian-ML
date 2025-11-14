@@ -16,7 +16,7 @@ DATASET 1
 
         - Measurement Duration: 1 minute
 
-        - Power: Sweep
+        - Power: 29.2 dBm
 
 
     - MEASUREMENT DAY #2
@@ -35,4 +35,4 @@ DATASET 1
 
         - Measurement Duration: 10 seconds
 
-        - Power: Sweep between 5cm, and 29.0 dBm at each 2.5cm
+        - Power: 29.2 dBm
