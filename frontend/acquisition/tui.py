@@ -32,21 +32,21 @@ import reader as reader                                    # Custom module for R
 # Reference: https://zebradevs.github.io/rfid-ziotc-docs/schemas/raw_mqtt_payloads/commands/index.html                               #
 OPERATION_MODE = '''
 {{
-    "command": "set_mode",  # Command to set the reader mode
-    "command_id": "333",    # Unique identifier for this command
+    "command": "set_mode",
+    "command_id": "333",
     "payload": {{
-        "antennaStopCondition": {{"type": "SINGLE_INVENTORY_LIMITED_DURATION", "value": 1000}},  # Stop after 1000ms
-        "antennas": [1, 2],  # Use antennas 1 and 2
+        "antennaStopCondition": {{"type": "SINGLE_INVENTORY_LIMITED_DURATION", "value": 1000}},
+        "antennas": [1, 2],
         "delayAfterSelects": 0,
-        "delayBetweenAntennaCycles": {{"duration": 75, "type": "NO_TAGS"}},  # Wait 75ms between cycles if no tags
-        "environment": "LOW_INTERFERENCE",  # Environment setting for noise handling
-        "filter": {{"match": "prefix", "operation": "include", "value": ""}},  # No filtering
+        "delayBetweenAntennaCycles": {{"duration": 75, "type": "NO_TAGS"}},
+        "environment": "LOW_INTERFERENCE",
+        "filter": {{"match": "prefix", "operation": "include", "value": ""}},
         "radioStartConditions": {{}},
         "radioStopConditions": {{}},
         "reportFilter": {{"duration": 0, "type": "RADIO_WIDE"}},
-        "tagMetaData": ["ANTENNA", "RSSI", "CHANNEL", "PC", "XPC", "CRC", "MAC", "HOSTNAME", "SEEN_COUNT", "PHASE"],  # Data to collect
-        "transmitPower": [{power:2.1f}, {power2:2.1f}],  # Power levels for each antenna (dynamic values)
-        "type": "SIMPLE"  # Simple operation mode
+        "tagMetaData": ["ANTENNA", "RSSI", "CHANNEL", "PC", "XPC", "CRC", "MAC", "HOSTNAME", "SEEN_COUNT", "PHASE"],
+        "transmitPower": [{power:2.1f}, {power2:2.1f}],
+        "type": "SIMPLE"
     }}
 }}
 '''  # 300833b2ddd9014000000000 (DogBone) - Example tag ID

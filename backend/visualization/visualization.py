@@ -108,6 +108,156 @@ def plot_rssi_vs_distance(dataFrame:pd.DataFrame, tagID:str, txPower = None, fre
 
     return fig
 
+
+def plot_rssi_vs_distance_log(dataFrame:pd.DataFrame, tagID:str, txPower = None, frequencyMHz = None, antenna = None) -> None:            
+    """                                                                                                                               
+    Plots RSSI vs Distance for a specific tag from the provided DataFrame. The goal is to view the relationship
+    and evolution/trends of RSSI as the distance changes, so visualy see if a Friis-like behavior is observed.
+
+    There are optional filtering parameters available.
+
+    Parameters:
+        - dataFrame    [pd.DataFrame] : The DataFrame containing the data to plot. Mandatory.
+        - tagID        [str]          : The ID of the tag to filter and plot. Mandatory.
+        - txPower      [float | None] : Optional. The transmission power to filter the data.
+        - frequencyMHz [float | None] : Optional. The frequency in MHz to filter the data.
+        - antenna      [int | None]   : Optional. The antenna number to filter the data [1,2].
+
+    Returns:
+        - None
+    """
+
+    # STEP 1: Filter the DataFrame based on the provided parameters.
+    filtered_df = dataFrame[dataFrame['EPC'] == tagID]
+    if txPower is not None:
+        filtered_df = filtered_df[filtered_df['power_dbm'] == txPower]
+    if frequencyMHz is not None:
+        filtered_df = filtered_df[filtered_df['frequencyMHz'] == frequencyMHz]
+    if antenna is not None:
+        filtered_df = filtered_df[filtered_df['antenna'] == antenna]
+
+    # STEP 2: Calculate far-field distances
+    if 'lambda' in filtered_df.columns:
+        min_wavelength = filtered_df['lambda'].min()
+        far_field_2lambda = 2 * min_wavelength
+        far_field_3lambda = 3 * min_wavelength
+    else:
+        far_field_2lambda = None
+        far_field_3lambda = None
+
+    # STEP 3: Create the plot with red/black palette
+    fig = plt.figure(figsize=(6, 4))
+    
+    # Custom palette for antennas
+    antenna_colors = {1: COLOR_PRIMARY, 2: COLOR_TERTIARY}
+    antenna_markers = {1: 'o', 2: 's'}
+    
+    for ant in filtered_df['antenna'].unique():
+        ant_data = filtered_df[filtered_df['antenna'] == ant]
+        plt.scatter(ant_data['distance'], ant_data['rssi'], 
+                   color=antenna_colors.get(ant, COLOR_GRAY),
+                   marker=antenna_markers.get(ant, 'o'),
+                   label=f'Antenna {ant}', s=30, alpha=0.7, edgecolors='k', linewidths=0.5)
+    
+    # Add far-field distance markers
+    if far_field_2lambda is not None:
+        plt.axvline(far_field_2lambda, color=COLOR_SECONDARY, linestyle='--', 
+                   linewidth=1.5, alpha=0.7, label=f'Far-field (2$\lambda$ = {far_field_2lambda:.2f} m)')
+    if far_field_3lambda is not None:
+        plt.axvline(far_field_3lambda, color=COLOR_GRAY, linestyle=':', 
+                   linewidth=1.5, alpha=0.7, label=f'3$\lambda$ = {far_field_3lambda:.2f} m')
+    
+    if txPower is None:
+        txPower = 'All'
+    if frequencyMHz is None:
+        frequencyMHz = 'All'
+
+    plt.xscale('log')
+    
+    #plt.title(f'RSSI vs Distance. {txPower} dBm, {frequencyMHz} MHz')
+    plt.title(f'RSSI vs Distance. 10.0 dBm, {frequencyMHz} MHz')
+    plt.xlabel('Distance [m]')
+    plt.ylabel('RSSI [dBm]')
+    plt.legend(title='', frameon=True, loc='best')
+    plt.grid(True, alpha=0.3, color=COLOR_LIGHT_GRAY, linestyle=':')
+    plt.tight_layout()
+
+    return fig
+
+def plot_rssi_vs_distance_log2(dataFrame:pd.DataFrame, tagID:str, txPower = None, frequencyMHz = None, antenna = None) -> None:            
+    """                                                                                                                               
+    Plots RSSI vs Distance for a specific tag from the provided DataFrame. The goal is to view the relationship
+    and evolution/trends of RSSI as the distance changes, so visualy see if a Friis-like behavior is observed.
+
+    There are optional filtering parameters available.
+
+    Parameters:
+        - dataFrame    [pd.DataFrame] : The DataFrame containing the data to plot. Mandatory.
+        - tagID        [str]          : The ID of the tag to filter and plot. Mandatory.
+        - txPower      [float | None] : Optional. The transmission power to filter the data.
+        - frequencyMHz [float | None] : Optional. The frequency in MHz to filter the data.
+        - antenna      [int | None]   : Optional. The antenna number to filter the data [1,2].
+
+    Returns:
+        - None
+    """
+
+    # STEP 1: Filter the DataFrame based on the provided parameters.
+    filtered_df = dataFrame[dataFrame['EPC'] == tagID]
+    if txPower is not None:
+        filtered_df = filtered_df[filtered_df['power_dbm'] == txPower]
+    if frequencyMHz is not None:
+        filtered_df = filtered_df[filtered_df['frequencyMHz'] == frequencyMHz]
+    if antenna is not None:
+        filtered_df = filtered_df[filtered_df['antenna'] == antenna]
+
+    # STEP 2: Calculate far-field distances
+    if 'lambda' in filtered_df.columns:
+        min_wavelength = filtered_df['lambda'].min()
+        far_field_2lambda = 2 * min_wavelength
+        far_field_3lambda = 3 * min_wavelength
+    else:
+        far_field_2lambda = None
+        far_field_3lambda = None
+
+    # STEP 3: Create the plot with red/black palette
+    fig = plt.figure(figsize=(6, 4))
+    
+    # Custom palette for antennas
+    antenna_colors = {1: COLOR_PRIMARY, 2: COLOR_TERTIARY}
+    antenna_markers = {1: 'o', 2: 's'}
+    
+    for ant in filtered_df['antenna'].unique():
+        ant_data = filtered_df[filtered_df['antenna'] == ant]
+        plt.scatter(np.log10(ant_data['distance']), ant_data['rssi'], 
+                   color=antenna_colors.get(ant, COLOR_GRAY),
+                   marker=antenna_markers.get(ant, 'o'),
+                   label=f'Antenna {ant}', s=30, alpha=0.7, edgecolors='k', linewidths=0.5)
+    
+    # Add far-field distance markers
+    if far_field_2lambda is not None:
+        plt.axvline(np.log10(far_field_2lambda), color=COLOR_SECONDARY, linestyle='--', 
+                   linewidth=1.5, alpha=0.7, label=f'Far-field (2$\lambda$ = {far_field_2lambda:.2f} m)')
+    if far_field_3lambda is not None:
+        plt.axvline(np.log10(far_field_3lambda), color=COLOR_GRAY, linestyle=':', 
+                   linewidth=1.5, alpha=0.7, label=f'3$\lambda$ = {far_field_3lambda:.2f} m')
+    
+    if txPower is None:
+        txPower = 'All'
+    if frequencyMHz is None:
+        frequencyMHz = 'All'
+
+    #plt.xscale('log')
+    
+    #plt.title(f'RSSI vs Distance. {txPower} dBm, {frequencyMHz} MHz')
+    plt.title(f'RSSI vs Distance. 10.0 dBm, {frequencyMHz} MHz')
+    plt.xlabel('Distance [log10(m)]')
+    plt.ylabel('RSSI [dBm]')
+    plt.legend(title='', frameon=True, loc='best')
+    plt.grid(True, alpha=0.3, color=COLOR_LIGHT_GRAY, linestyle=':')
+    plt.tight_layout()
+
+    return fig
     
 def plot_phase_vs_distance(dataFrame:pd.DataFrame, tagID:str, txPower = None, frequencyMHz = None, antenna = None) -> None:
     """
@@ -211,7 +361,7 @@ def plot_phase_vs_distance(dataFrame:pd.DataFrame, tagID:str, txPower = None, fr
         frequencyMHz = 'All'
     
     #plt.title(f'Phase vs Distance. {txPower} dBm, {frequencyMHz} MHz')
-    plt.title(f'Phase vs Distance. 27.0 dBm, {frequencyMHz} MHz')
+    plt.title(f'Phase vs Distance. 10.0 dBm, {frequencyMHz} MHz')
     plt.xlabel('Distance [m]')
     plt.ylabel('Phase [degrees]')
     
@@ -290,7 +440,7 @@ def plot_differential_rssi_vs_distance(dataFrame:pd.DataFrame, tagID:str, txPowe
     
     #plt.title(f'Differential RSSI vs Distance. {txPower} dBm, {frequencyMHz} MHz')
     plt.xlabel('Distance [m]')
-    plt.title(f'Differential RSSI vs Distance. 27.0 dBm, {frequencyMHz} MHz')
+    plt.title(f'Differential RSSI vs Distance. 10.0 dBm, {frequencyMHz} MHz')
     plt.ylabel('Differential RSSI [dB]')
     plt.legend(frameon=True, loc='best')
     plt.grid(True, alpha=0.3, color=COLOR_LIGHT_GRAY, linestyle=':')
@@ -507,7 +657,7 @@ def plot_prior_vs_posterior_scalar(prior_samples, guide, name, plot_name, ns=100
             ax.fill_between(xs, post_kde(xs), alpha=0.3, color='blue')
     
     # Format name for LaTeX
-    latex_name = plot_name.replace('_', r'\_')
+    latex_name = plot_name
     ax.set_xlabel(rf'${latex_name}$')
     ax.set_ylabel(r'Probability Density')
     ax.set_title(rf'Prior vs Posterior: ${latex_name}$')
@@ -611,8 +761,15 @@ def plot_posterior_predictive(df, guide, mapping, tie_rx_to_tx=True, filter_powe
         print("No data after filtering!")
         return
     
-    # Get predictions
-    y_mean, y_lo, y_hi, _ = reg1.posterior_predictive(df_plot, guide, mapping, ns, tie_rx_to_tx)
+    # Get predictions - ADD learn_rssi_offset and force_monostatic
+    (y_mean, y_lo, y_hi, _), _ = reg1.posterior_predictive(
+        df_plot, guide, mapping, ns, 
+        tie_rx_to_tx=tie_rx_to_tx,
+        learn_rssi_offset=True,
+        force_monostatic=True,
+        keep_only_ant=mapping.get("keep_only_ant", None),
+        require_tx_eq_rx=False
+    )
     y_true = torch.tensor(df_plot['rssi'].values, dtype=torch.float32)
     distances = df_plot['distance'].values
     
@@ -655,6 +812,7 @@ def plot_posterior_predictive(df, guide, mapping, tie_rx_to_tx=True, filter_powe
     return fig
 
 
+@torch.no_grad()
 def plot_single_sample_posterior_pdf(df, guide, mapping, sample_idx, ns=10000, tie_rx_to_tx=True, learn_rssi_offset=True, force_monostatic=True):
     """
     For a single measurement, plot the posterior predictive PDF of RSSI.
@@ -676,8 +834,15 @@ def plot_single_sample_posterior_pdf(df, guide, mapping, sample_idx, ns=10000, t
     y_true_val = df_single['rssi'].values[0]
 
     # Get posterior predictive samples
-    (_, _, _, y_samples), _ = reg1.posterior_predictive(df_single, guide, mapping, ns, tie_rx_to_tx=tie_rx_to_tx, learn_rssi_offset=learn_rssi_offset, force_monostatic=force_monostatic)
-    y_samples_np            = y_samples.squeeze().detach().cpu().numpy()
+    (_, _, _, y_samples), _ = reg1.posterior_predictive(
+        df_single, guide, mapping, ns, 
+        tie_rx_to_tx=tie_rx_to_tx, 
+        learn_rssi_offset=learn_rssi_offset, 
+        force_monostatic=force_monostatic,
+        keep_only_ant=mapping.get("keep_only_ant", None),  # ← ADD THIS
+        require_tx_eq_rx=False                              # ← ADD THIS
+    )
+    y_samples_np = y_samples.squeeze().detach().cpu().numpy()
 
     # Create KDE
     kde = gaussian_kde(y_samples_np)
