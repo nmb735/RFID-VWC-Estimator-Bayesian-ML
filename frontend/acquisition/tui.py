@@ -22,7 +22,7 @@ from textual.app import App, ComposeResult                     # Textual library
 from textual.containers import Horizontal, VerticalGroup, HorizontalGroup, Right  # Layout containers for UI elements.                #
 from textual.widgets import Button, Input, Log, Label, Collapsible, ListItem, Footer  # UI widgets for user interaction.              #
                                                                                                                                       #
-import reader as reader                                    # Custom module for RFID reader functionality.                         #
+import reader as reader                                        # Custom module for RFID reader functionality.                         #
 # =================================================================================================================================== #
 
 
