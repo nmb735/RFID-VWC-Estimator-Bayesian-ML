@@ -144,7 +144,7 @@ class BayesianRFIDDataGenerator:
         self.feature_mean = X_real.mean(axis=0)
         raw_cov = np.cov(X_real.T)
         eigvals = np.linalg.eigvalsh(raw_cov)
-        reg_strength = max(0.01 * np.median(eigvals), 1e-3)
+        reg_strength = max(0.01 * np.median(eigvals), 5e-2)
         self.feature_cov = raw_cov + reg_strength * np.eye(len(self.feature_cols))
 
         # Verify positive definiteness
@@ -229,139 +229,246 @@ class BayesianRFIDDataGenerator:
         print(f"  - Phase noise base: {self.phase_noise_base:.3f} rad")
     
     def generate_synthetic_snapshots(self, 
-                                    n_samples: int, 
-                                    distance_range: Tuple[float, float] = (0.5, 6.0),
-                                    vwc_range: Tuple[float, float] = (5.0, 40.0),
-                                    physics_weight: float = 0.7,
-                                    noise_scale: float = 1.0,
-                                    include_vwc_label: bool = True) -> pd.DataFrame:
+                                n_samples: int, 
+                                distance_range: Tuple[float, float] = (0.5, 6.0),
+                                vwc_range: Tuple[float, float] = (5.0, 40.0),
+                                physics_weight: float = 0.7,
+                                noise_scale: float = 1.0,
+                                include_vwc_label: bool = True) -> pd.DataFrame:
         """
         Generate synthetic RFID snapshots using Bayesian sampling.
-        
-        Parameters:
-            - n_samples: Number of synthetic snapshots to generate
-            - distance_range: (min_distance, max_distance) in meters
-            - vwc_range: (min_vwc, max_vwc) in percentage
-            - physics_weight: Weight for physics model vs learned correlations (0-1)
-            - noise_scale: Multiplier for measurement noise
-            - include_vwc_label: Whether to include 'vwc' column in output
-        
-        Returns:
-            - DataFrame with synthetic snapshots (same format as real data)
-        """
-        synthetic_rows = []
-        
-        # Get average wavelength from real data (or use most common frequency)
-        if 'wavelength' in self.real_data.columns:
-            wavelength = self.real_data['wavelength'].mean()
-        else:
-            # Fallback: assume 915 MHz (US RFID frequency)
-            wavelength = dm.get_lambda(dm.MHz_to_Hz(915.0))
-        
-        for _ in range(n_samples):
-            # 1. Sample distance uniformly
-            distance = np.random.uniform(*distance_range)
-            
-            # 2. Sample VWC uniformly
-            vwc = np.random.uniform(*vwc_range)
-            
-            # 3. Sample path loss parameters from learned priors
-            n = np.random.normal(self.path_loss_exponent_mean, self.path_loss_exponent_std)
-            A = np.random.normal(self.path_loss_intercept_mean, self.path_loss_intercept_std)
-            
-            # 4. Sample VWC attenuation coefficient
-            alpha_vwc = np.random.normal(self.vwc_attenuation_coeff_mean, 
-                                        self.vwc_attenuation_coeff_std)
-            
-            # 5. Sample correlated features from learned distribution
-            features = multivariate_normal.rvs(mean=self.feature_mean, cov=self.feature_cov)
-            
-            # Ensure features is 1D array
-            if features.ndim == 0:
-                features = np.array([features])
 
-            # 6. Compute physics models
+        This version explicitly *blends*:
+        - empirical feature correlations (via MVN over real features), and
+        - a simple Friis-based physics model for RSSI + phase.
+
+        Parameters
+        ----------
+        n_samples : int
+            Number of synthetic snapshots to generate.
+        distance_range : (float, float)
+            (min_distance, max_distance) in meters. Used only if the real
+            dataset does not contain a 'distance' column.
+        vwc_range : (float, float)
+            (min_vwc, max_vwc) in percentage. Used only if VWC data is not
+            present in the real dataset.
+        physics_weight : float
+            Weight for physics model vs learned correlations (0–1).
+            - 0.0 → purely statistical clone (MVN only)
+            - 1.0 → purely physics-driven (with small noise from priors)
+        noise_scale : float
+            Global multiplier for measurement noise.
+        include_vwc_label : bool
+            Whether to include a 'vwc' column in the output.
+
+        Returns
+        -------
+        synthetic_df : pd.DataFrame
+            Synthetic snapshots, same feature schema as the real data.
+        """
+        synthetic_rows: List[Dict[str, float]] = []
+
+        # --- 1. Wavelength / frequency baseline ---------------------------------
+        if 'wavelength' in self.real_data.columns:
+            wavelength = float(self.real_data['wavelength'].mean())
+        else:
+            # Fallback: assume 915 MHz (US RFID band)
+            wavelength = dm.get_lambda(dm.MHz_to_Hz(915.0))
+
+        # --- 2. Empirical distance / VWC distributions --------------------------
+        real_distance_vals = None
+        if 'distance' in self.real_data.columns:
+            real_distance_vals = self.real_data['distance'].values.astype(float)
+
+        real_vwc_vals = None
+        if self.has_vwc_data and self.vwc_column in self.real_data.columns:
+            vals = self.real_data[self.vwc_column].dropna().values.astype(float)
+            if len(vals) > 0:
+                real_vwc_vals = vals
+
+        # --- 3. Dataset-level path–loss parameters ------------------------------
+        # We sample ONE (n, A, alpha_vwc) per synthetic dataset to mimic the fact
+        # that, in the real scenario, these are essentially environment constants.
+        n_eff = float(np.random.normal(
+            self.path_loss_exponent_mean,
+            max(1e-3, self.path_loss_exponent_std / 2.0)
+        ))
+        A_eff = float(np.random.normal(
+            self.path_loss_intercept_mean,
+            max(1e-3, self.path_loss_intercept_std / 2.0)
+        ))
+        alpha_eff = float(np.random.normal(
+            self.vwc_attenuation_coeff_mean,
+            max(1e-3, self.vwc_attenuation_coeff_std / 2.0)
+        ))
+
+        # Useful max distance for a few heuristics (e.g., RSSI std vs d)
+        if real_distance_vals is not None and len(real_distance_vals) > 0:
+            max_dist = float(real_distance_vals.max())
+        else:
+            max_dist = float(distance_range[1])
+
+        # --- 4. Main sampling loop ----------------------------------------------
+        for _ in range(n_samples):
+            # 4.1 Sample distance and VWC
+            if real_distance_vals is not None and len(real_distance_vals) > 0:
+                distance = float(np.random.choice(real_distance_vals))
+            else:
+                distance = float(np.random.uniform(distance_range[0], distance_range[1]))
+
+            if real_vwc_vals is not None and len(real_vwc_vals) > 0:
+                vwc = float(np.random.choice(real_vwc_vals))
+            else:
+                # If we truly do not have VWC in the dataset, sample in range but
+                # remember that in the "distance-only" experiments this will never
+                # be used downstream.
+                vwc = float(np.random.uniform(vwc_range[0], vwc_range[1]))
+
+            # 4.2 Sample base correlated feature vector from MVN
+            features_mv = multivariate_normal.rvs(
+                mean=self.feature_mean,
+                cov=self.feature_cov
+            )
+            if np.ndim(features_mv) == 0:
+                features_mv = np.array([features_mv], dtype=float)
+            else:
+                features_mv = np.array(features_mv, dtype=float)
+            features = features_mv.copy()
+
+            # 4.3 Compute simple physics models
             log_dist = np.log10(distance + 1e-3)
-            rssi_distance = A - 10 * n * log_dist  # Free-space path loss
-            rssi_vwc_attenuation = -alpha_vwc * vwc  # VWC causes additional loss
-            rssi_physics = rssi_distance + rssi_vwc_attenuation
-            
-            # Phase model
-            phase_physics = 2 * np.pi * distance / wavelength
-            
-            # VWC effect on phase: increases instability (multipath)
-            phase_noise_vwc = self.phase_noise_base * (1 + 0.01 * vwc)
-            
-            # 7. Apply physics constraints to features
+            rssi_distance = A_eff - 10.0 * n_eff * log_dist          # Friis-like path loss
+            rssi_vwc_att  = -alpha_eff * vwc                         # extra attenuation due to VWC
+            rssi_phys     = rssi_distance + rssi_vwc_att
+
+            phase_phys = 2.0 * np.pi * distance / wavelength         # deterministic phase
+            phase_noise_vwc = self.phase_noise_base * (1.0 + 0.01 * vwc)
+
+            # 4.4 Apply physics + MVN blending for core RF features
+            phase_store: Dict[str, float] = {}  # final phase_mean values per column name
+
             for i, col in enumerate(self.feature_cols):
+                val = float(features[i])
+
+                # --- RSSI mean: blend physics & MVN ---------------------------
                 if 'rssi_mean' in col:
-                    # Blend physics model with learned correlations
-                    features[i] = (physics_weight * rssi_physics + 
-                                  (1 - physics_weight) * features[i] +
-                                  np.random.normal(0, noise_scale * self.rssi_noise_std))
-                    features[i] = np.clip(features[i], -90, -10)  # Realistic RSSI range
-                
+                    rssi_mv = val
+                    rssi_phys_noisy = rssi_phys + np.random.normal(0.0, noise_scale * self.rssi_noise_std)
+                    blended = physics_weight * rssi_phys_noisy + (1.0 - physics_weight) * rssi_mv
+
+                    # Keep in a plausible RFID range; exact limits are not critical
+                    features[i] = float(np.clip(blended, -80.0, -20.0))
+
+                # --- Phase mean: blend physics & MVN --------------------------
                 elif 'phase_mean' in col:
-                    # Phase is primarily physics-driven
-                    features[i] = (phase_physics + 
-                                  np.random.normal(0, noise_scale * 0.5))
-                    features[i] = features[i] % (2 * np.pi)  # Wrap phase to [0, 2π]
-                
-                elif 'phase_std' in col:
-                    # VWC increases phase instability
-                    features[i] = (abs(features[i]) * 0.3 +  # Use 30% of learned correlation
-                                  phase_noise_vwc * noise_scale)
-                    features[i] = np.clip(features[i], 0, 2.0)  # Reasonable phase noise
-                
+                    phase_mv = val
+                    phase_phys_noisy = phase_phys + np.random.normal(0.0, noise_scale * phase_noise_vwc)
+
+                    # Wrap to [-pi, pi] for numerical stability
+                    phase_phys_wrapped = (phase_phys_noisy + np.pi) % (2.0 * np.pi) - np.pi
+                    blended = physics_weight * phase_phys_wrapped + (1.0 - physics_weight) * phase_mv
+
+                    features[i] = float(blended)
+                    phase_store[col] = float(blended)
+
+                # --- RSSI std: distance-dependent spread, blended with MVN ----
                 elif 'rssi_std' in col:
-                    # Keep realistic positive variance
-                    features[i] = abs(features[i]) + np.random.exponential(noise_scale * 0.5)
-                    features[i] = np.clip(features[i], 0, 10.0)  # Max RSSI variance
-                
+                    rssi_std_mv = max(0.0, val)
+                    # Let RSSI std increase mildly with distance
+                    base_std = max(0.05, self.rssi_noise_std * (1.0 + 0.3 * (distance / max_dist)))
+                    rssi_std_phys = base_std + np.random.exponential(noise_scale * 0.1)
+
+                    blended = physics_weight * rssi_std_phys + (1.0 - physics_weight) * rssi_std_mv
+                    features[i] = float(np.clip(blended, 0.01, 10.0))
+
+                # --- Phase std: VWC-dependent phase instability ----------------
+                elif 'phase_std' in col:
+                    phase_std_mv = max(0.0, val)
+                    phase_std_phys = self.phase_noise_base * (1.0 + 0.01 * vwc) \
+                                    + np.random.normal(0.0, noise_scale * 0.05)
+
+                    blended = physics_weight * phase_std_phys + (1.0 - physics_weight) * phase_std_mv
+                    features[i] = float(max(0.0, blended))
+
+                # --- Sine / cosine of phase: handled in second pass -----------
                 elif 'phase_sin' in col or 'phase_cos' in col:
-                    # Recompute from phase_mean
-                    phase_idx = [j for j, c in enumerate(self.feature_cols) if 'phase_mean' in c]
-                    if phase_idx:
-                        phase_val = features[phase_idx[0]]
-                        if 'sin' in col:
-                            features[i] = np.sin(phase_val)
-                        else:
-                            features[i] = np.cos(phase_val)
-            
-            # 8. Create data row
+                    # We'll overwrite these after we know the final phase_means
+                    continue
+
+                # --- Everything else: gentle jitter around MVN sample ----------
+                else:
+                    # Very small relative noise to avoid destroying correlations
+                    scale = noise_scale * 0.02
+                    jitter = np.random.normal(0.0, scale * max(1.0, abs(val)))
+                    features[i] = float(val + jitter)
+
+            # 4.5 Second pass: ensure phase_sin / phase_cos consistent with phase_mean
+            for i, col in enumerate(self.feature_cols):
+                if 'phase_sin' in col or 'phase_cos' in col:
+                    # Infer the corresponding phase_mean column name
+                    # e.g., phase_sin_a1 → phase_mean_a1
+                    base_col = col
+                    base_col = base_col.replace('phase_sin', 'phase_mean')
+                    base_col = base_col.replace('phase_cos', 'phase_mean')
+
+                    phase_val = phase_store.get(base_col, None)
+                    if phase_val is None:
+                        # Fallback: use the MVN-sampled phase (already in features_mv)
+                        phase_val = float(features_mv[i])
+
+                    if 'phase_sin' in col:
+                        features[i] = float(np.sin(phase_val))
+                    else:
+                        features[i] = float(np.cos(phase_val))
+
+            # 4.6 Build row dictionary
             row = dict(zip(self.feature_cols, features))
-            row['distance'] = distance
+            row['distance'] = float(distance)
             if include_vwc_label:
-                row['vwc'] = vwc
+                row['vwc'] = float(vwc)
             row['obstacle'] = 'synthetic'
-            
+
             synthetic_rows.append(row)
 
         synthetic_df = pd.DataFrame(synthetic_rows)
 
-        # POST-GENERATION CLEANING
-        # Remove outliers using IQR method
-        for col in self.feature_cols:
+        # --- 5. Light clipping vs real quantiles (robustness) -------------------
+        print("\\n📊 Pre-cleaning statistics:")
+        for col in ['rssi_mean_a1', 'phase_mean_a1', 'rssi_std_a1']:
             if col in synthetic_df.columns:
-                Q1 = self.real_data[col].quantile(0.01)
-                Q3 = self.real_data[col].quantile(0.99)
-                synthetic_df[col] = synthetic_df[col].clip(Q1, Q3)
-                
-                # Replace NaN/Inf
-                synthetic_df[col].replace([np.inf, -np.inf], np.nan, inplace=True)
-                synthetic_df[col].fillna(self.real_data[col].median(), inplace=True)
-        
-        # Final covariance check
+                print(f"  {col}: mean={synthetic_df[col].mean():.2f}, std={synthetic_df[col].std():.2f}")
+
+        for col in self.feature_cols:
+            if col in synthetic_df.columns and col in self.real_data.columns:
+                q01 = self.real_data[col].quantile(0.01)
+                q99 = self.real_data[col].quantile(0.99)
+                synthetic_df[col] = synthetic_df[col].clip(q01, q99)
+
+        print("\\n📊 Post-cleaning statistics:")
+        for col in ['rssi_mean_a1', 'phase_mean_a1', 'rssi_std_a1']:
+            if col in synthetic_df.columns:
+                print(f"  {col}: mean={synthetic_df[col].mean():.2f}, std={synthetic_df[col].std():.2f}")
+
+        # --- 6. Final covariance sanity check -----------------------------------
         syn_cov = np.cov(synthetic_df[self.feature_cols].T)
-        min_eigval = np.min(np.linalg.eigvalsh(syn_cov))
         
+
+
+        min_eigval = float(np.min(np.linalg.eigvalsh(syn_cov)))
+
         if min_eigval < 1e-6:
-            warnings.warn(f"Synthetic covariance has small eigenvalue ({min_eigval:.2e}). Adding stabilization noise.")
+            warnings.warn(
+                f"Synthetic covariance has small eigenvalue ({min_eigval:.2e}). "
+                f"Adding tiny stabilization noise."
+            )
             for col in self.feature_cols:
-                noise = np.random.normal(0, 1e-5 * synthetic_df[col].std(), size=len(synthetic_df))
-                synthetic_df[col] += noise
-        
+                if col in synthetic_df.columns:
+                    std = synthetic_df[col].std()
+                    noise = np.random.normal(0.0, 1e-5 * std, size=len(synthetic_df))
+                    synthetic_df[col] += noise
+
         return synthetic_df
+
     
     def generate_controlled_experiment(self, 
                                       distances: List[float], 

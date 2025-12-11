@@ -40,6 +40,17 @@ class SyntheticDataValidator:
         if self.synthetic_data.isnull().any().any():
             warnings.warn("Synthetic data contains NaN values. These will be dropped.")
             self.synthetic_data = self.synthetic_data.dropna()
+
+        var_real = self.real_data.var()
+        keep_mask = var_real > 1e-9   # threshold
+
+        if not keep_mask.all():
+            dropped = list(var_real.index[~keep_mask])
+            warnings.warn(f"Dropping near-constant features from validation: {dropped}")
+
+        self.real_data = self.real_data.loc[:, keep_mask]
+        self.synthetic_data = self.synthetic_data.loc[:, keep_mask]
+        self.feature_cols = list(self.real_data.columns)
     
     def compute_bic_score(self) -> float:
         """
@@ -194,9 +205,8 @@ class SyntheticDataValidator:
         Returns:
             - Correlation matrix difference (0 = perfect match)
         """
-        corr_real = self.real_data.corr().values
-        corr_syn = self.synthetic_data.corr().values
-        
+        corr_real = np.nan_to_num(self.real_data.corr().values)
+        corr_syn  = np.nan_to_num(self.synthetic_data.corr().values)
         return float(np.linalg.norm(corr_real - corr_syn, 'fro'))
     
     def chi_squared_test(self, n_bins: int = 10) -> Dict[str, Tuple[float, float]]:
