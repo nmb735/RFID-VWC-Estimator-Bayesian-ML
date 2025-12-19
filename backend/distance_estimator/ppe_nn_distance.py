@@ -97,7 +97,7 @@ def build_snapshot_features(measurement_df: pd.DataFrame, tag_filter: Optional[s
     # STEP 4: (Optional) Define grouping columns
     if group_by is None:
         if "filename" in df.columns:
-            group_by = ["distance", "obstacle", "EPC", "filename", "channel"]  # Added channel to group
+            group_by = ["distance", "obstacle", "EPC", "filename", "channel"]
         else:
             # Fallback: no filename; just group by distance + obstacle + EPC + channel
             group_by = ["distance", "obstacle", "EPC", "channel"]
@@ -168,7 +168,7 @@ def build_snapshot_features(measurement_df: pd.DataFrame, tag_filter: Optional[s
         if not antenna_features_complete:
             continue
 
-        # Cross-antenna features (only after both antennas are processed)
+        # Cross-antenna features
         if not all(key in feature_row for key in ['rssi_mean_a1', 'rssi_mean_a2', 'phase_mean_a1', 'phase_mean_a2']):
             continue
         
@@ -460,7 +460,7 @@ if __name__ == "__main__":
     y = features_df["distance"].values
 
     # Train the distance estimation NN
-    model, scaler, metrics = train_distance_net(X, y, num_epochs=200, batch_size=64, lr=1e-3, weight_decay=1e-4, 
+    model, scaler, metrics = train_distance_net(X, y, num_epochs=5000, batch_size=64, lr=1e-3, weight_decay=1e-4, 
                                                 val_size=0.2, test_size=0.1, log_offset=1e-3)
     
     print("Training complete.")
@@ -472,12 +472,7 @@ if __name__ == "__main__":
             "feature_cols": feature_cols,
             "scaler": scaler,
         },
-        "distance_net.pt",
+        "/home/nedal/Desktop/TFG/RFID-VWC-Estimator-Bayesian-ML/backend/distance_estimator/distance_net.pt",
     )
-    print("Saved trained model to distance_net.pt")
-
-
+    print("Saved trained model.")
 # =================================================================================================================================== #
-
-
-
