@@ -28,10 +28,11 @@ BACKEND_MQTT_BROKER  = "158.109.73.184"                                         
 BACKEND_MQTT_PORT    = 1883                                                                                                           #
 BACKEND_TOPIC        = "rfid/distance_estimation"                                                                                     #
 MEASUREMENT_DURATION = 5                             # Duration of each measurement cycle [seconds]                                   #
-CYCLE_DELAY          = 10                            # Delay between measurement cycles   [seconds]                                   #
+CYCLE_DELAY          = 20                            # Delay between measurement cycles   [seconds]                                   #
 FRONTEND_MODEL_PATH  = "distance_net.onnx"                                                                                            #
 METADATA_PATH        = "distance_net_metadata.json"                                                                                   #
 SPEED_OF_LIGHT       = 299792458                     # [m/s]                                                                          #
+TARGET_TAG_ID        = "000833b2ddd9014000000000"  
 # =================================================================================================================================== #
 
 
@@ -164,6 +165,9 @@ class FrontendDataCollector:
             data = json.loads(msg.payload.decode())
             
             if 'data' in data:
+                tag_id = data['data'].get('idHex')
+                if TARGET_TAG_ID is not None and tag_id != TARGET_TAG_ID:
+                    return 
                 power = data['data'].get('power', data['data'].get('transmitPower', 0))
                 
                 measurement = {
@@ -263,14 +267,17 @@ class FrontendDataCollector:
                 features[f'rssi_std_a{ant}'] = group['rssi_std']
                 
                 # Phase features (convert to radians for sin/cos)
-                phase_rad = np.deg2rad(group['phase_mean'])
-                features[f'phase_mean_a{ant}'] = group['phase_mean']
-                features[f'phase_std_a{ant}']  = group['phase_std']
-                features[f'phase_sin_a{ant}']  = float(np.sin(phase_rad))
-                features[f'phase_cos_a{ant}']  = float(np.cos(phase_rad))
+                phase_mean_deg = group['phase_mean']
+                phase_std_deg = group['phase_std']
+                phase_mean_rad = np.deg2rad(phase_mean_deg)
+                phase_std_rad = np.deg2rad(phase_std_deg)
+                features[f'phase_mean_a{ant}'] = phase_mean_rad
+                features[f'phase_std_a{ant}']  = phase_std_rad
+                features[f'phase_sin_a{ant}']  = float(np.sin(phase_mean_rad))
+                features[f'phase_cos_a{ant}']  = float(np.cos(phase_mean_rad))
                 
                 # Power feature
-                features[f'tx_power_a{ant}'] = group['tx_power']
+                features[f'tx_power_a{ant}'] = 29.0
         
         # Cross-antenna features (only if both antennas present)
         if 1 in antenna_data and 2 in antenna_data:
@@ -303,8 +310,40 @@ class FrontendDataCollector:
             # Create feature vector in correct order
             X = np.array([features.get(col, 0.0) for col in self.feature_cols])
             
-            # Standardize
-            X_std = (X - self.scaler_mean.flatten()) / self.scaler_std.flatten()
+            # 🔍 DEBUG: Print RAW features first
+            print(f"\n{'='*70}")
+            print(f"DEBUG: RAW FEATURES (before standardization)")
+            print(f"{'='*70}")
+            for i, col in enumerate(self.feature_cols):
+                print(f"{i:2d}. {col:20s} = {X[i]:12.6f}")
+            
+            # 🔧 FIX: Special handling for tx_power (constant features with near-zero std)
+            X_std = np.zeros_like(X)
+            
+            for i, col in enumerate(self.feature_cols):
+                mean_val = self.scaler_mean.flatten()[i]
+                std_val = self.scaler_std.flatten()[i]
+                
+                # Check if this is a constant feature (std ≈ 0)
+                if std_val < 1e-6:  # Near-zero variance
+                    # Just center it, don't divide by tiny std
+                    X_std[i] = X[i] - mean_val
+                    # print(f"[DEBUG] Skipping standardization for {col} (constant feature)")  # ← Comment out to reduce spam
+                else:
+                    # Normal standardization
+                    X_std[i] = (X[i] - mean_val) / std_val
+            
+            # 🔍 DEBUG: Print STANDARDIZED features
+            print(f"\n{'='*70}")
+            print(f"DEBUG: STANDARDIZED FEATURES")
+            print(f"{'='*70}")
+            print(f"Statistics:")
+            print(f"  Min:  {X_std.min():10.3f}")
+            print(f"  Max:  {X_std.max():10.3f}")
+            print(f"  Mean: {X_std.mean():10.3f}")
+            print(f"\nDetailed values:")
+            for i, col in enumerate(self.feature_cols):
+                print(f"{i:2d}. {col:20s} = {X_std[i]:12.6f}  (μ={self.scaler_mean.flatten()[i]:.3f}, σ={self.scaler_std.flatten()[i]:.6f})")
             
             # Prepare for ONNX (needs shape [1, n_features])
             X_input = X_std.astype(np.float32).reshape(1, -1)
@@ -314,8 +353,18 @@ class FrontendDataCollector:
             output_name = self.session.get_outputs()[0].name
             y_pred_log  = self.session.run([output_name], {input_name: X_input})[0][0][0]
             
+            # 🔍 DEBUG: Print inference results
+            print(f"\n{'='*70}")
+            print(f"Model Prediction:")
+            print(f"  Log-space output:    {y_pred_log:.6f}")
+            print(f"  exp({y_pred_log:.6f}) = {np.exp(y_pred_log):.6f}")
+            print(f"  Log offset:          {self.log_offset:.6f}")
+            
             # Convert from log-space to meters
             distance_meters = np.exp(y_pred_log) - self.log_offset
+            
+            print(f"  Final distance:      {distance_meters:.6f} m = {distance_meters*100:.2f} cm")
+            print(f"{'='*70}\n")
             
             self.timing['inference_end'] = time.time()
             inference_time = self.timing['inference_end'] - self.timing['inference_start']
@@ -392,11 +441,10 @@ class FrontendDataCollector:
         print(f"CYCLE #{self.cycle_count} - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         print(f"{'='*60}")
         
-        # Start RFID reader
         print(f"[1/4] Starting RFID reader...")
         self.frontend_client.publish('rfid/c', 
             json.dumps({"command": "start", "command_id": f"{self.cycle_count}23", 
-                       "payload": {"doNotPersistState": True}}))
+                    "payload": {"doNotPersistState": True}}))
         
         # Collect data
         self.timing['collection_start'] = time.time()
@@ -478,12 +526,37 @@ class FrontendDataCollector:
         print(f"Connecting to backend broker...")
         self.backend_client.connect(self.backend_broker, self.backend_port, 60)
         
-        # Start MQTT loops (keep running throughout)
+        # Start MQTT loops
         self.frontend_client.loop_start()
         self.backend_client.loop_start()
         time.sleep(2)
         
         print("✓ Connections established\n")
+
+        print("\n[Setup] Configuring RFID reader mode (29.0 dBm)...")
+    
+        reader_config = {
+            "command": "set_mode",
+            "command_id": "power_setup",
+            "payload": {
+                "antennaStopCondition": {"type": "SINGLE_INVENTORY_LIMITED_DURATION", "value": 1000},
+                "antennas": [1, 2],
+                "delayAfterSelects": 0,
+                "delayBetweenAntennaCycles": {"duration": 75, "type": "NO_TAGS"},
+                "environment": "LOW_INTERFERENCE",
+                "filter": {"match": "prefix", "operation": "include", "value": ""},
+                "radioStartConditions": {},
+                "radioStopConditions": {},
+                "reportFilter": {"duration": 0, "type": "RADIO_WIDE"},
+                "tagMetaData": ["ANTENNA", "RSSI", "CHANNEL", "PC", "XPC", "CRC", "MAC", "HOSTNAME", "SEEN_COUNT", "PHASE"],
+                "transmitPower": [29.0, 29.0],  # ← SET BOTH ANTENNAS TO 29.0 dBm
+                "type": "SIMPLE"
+            }
+        }
+        
+        self.frontend_client.publish('rfid/c', json.dumps(reader_config))
+        time.sleep(1)
+        print("[Setup] ✓ RFID reader configured with 29.0 dBm on both antennas\n")
         
         try:
             # Infinite loop - runs until interrupted
