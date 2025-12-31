@@ -103,6 +103,11 @@ def make_tensors(df, tx_map=None, rx_map=None, tag_map=None, force_monostatic=Fa
     lam      = torch.tensor(df['lambda'].values,    dtype=torch.float32)
     R        = torch.tensor(df['distance'].values,  dtype=torch.float32).clamp_min(EPS)
 
+    sigma_emp = None
+    if "sigma_obs_emp" in df.columns:
+        sigma_emp = torch.tensor(df["sigma_obs_emp"].values, dtype=torch.float32).clamp_min(1e-4)
+
+
     monostatic = force_monostatic or (('antenna' in df.columns) and ('tx_ant' not in df.columns) and ('rx_ant' not in df.columns))
 
     if monostatic:
@@ -157,10 +162,10 @@ def make_tensors(df, tx_map=None, rx_map=None, tag_map=None, force_monostatic=Fa
 
     meta = dict(monostatic=monostatic, TXA=TXA, RXA=RXA, T=T, tx_map=tx_map_out, rx_map=rx_map_out, tag_map=tag_map_out)
 
-    return y_rssi, ptx_meas, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, meta
+    return y_rssi, ptx_meas, lam, R, sigma_emp, tx_idx, TXA, rx_idx, RXA, tag_idx, T, meta
 
 
-def model(y_rssi, ptx_meas, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, tie_rx_to_tx=True, learn_rssi_offset=True, heteroscedastic=True):
+def model(y_rssi, ptx_meas, lam, R, sigma_emp, tx_idx, TXA, rx_idx, RXA, tag_idx, T, tie_rx_to_tx=True, learn_rssi_offset=True, heteroscedastic=True):
     """
     Probabilistic model for two-way Friis backscatter with path-loss exponent on distance.
 
@@ -195,15 +200,18 @@ def model(y_rssi, ptx_meas, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, tie_rx
         sigma_grx = pyro.sample("sigma_GRX", dist.HalfNormal(torch.tensor(2.0)))
 
     # Cable loss per antenna [dB]
-    mu_CL     = pyro.sample("mu_CL",     dist.Normal(torch.tensor(3.0), torch.tensor(2.5)))
+    mu_CL     = pyro.sample("mu_CL",     dist.Normal(torch.tensor(3.0), torch.tensor(1)))
     sigma_CL  = pyro.sample("sigma_CL",  dist.HalfNormal(torch.tensor(2.5)))
 
     # Path-loss exponent β (distance only)
     beta = pyro.sample("beta", dist.Normal(torch.tensor(2.0), torch.tensor(0.3)))
 
+    # Polarization mismatch loss [dB] - circular antenna to linear tag
+    pol_loss = pyro.sample("pol_loss", dist.Normal(torch.tensor(3.0), torch.tensor(0.1)))
+
     # Tag RCS [dBsm]: per-tag around a mean
-    mu_RCS    = pyro.sample("mu_RCS",    dist.Normal(torch.tensor(-5.0), torch.tensor(5.0)))
-    sigma_RCS = pyro.sample("sigma_RCS", dist.HalfNormal(torch.tensor(3.0)))
+    mu_RCS    = pyro.sample("mu_RCS",    dist.Normal(torch.tensor(2.0), torch.tensor(2.0)))
+    sigma_RCS = pyro.sample("sigma_RCS", dist.HalfNormal(torch.tensor(2.0)))
     with pyro.plate("tag_plate", T):
         RCS_tag = pyro.sample("RCS_tag", dist.Normal(mu_RCS, sigma_RCS))
 
@@ -222,7 +230,7 @@ def model(y_rssi, ptx_meas, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, tie_rx
     # Reader RSSI per-RX offset (to absorb arbitrary scale/offset)
     if learn_rssi_offset:
         with pyro.plate("rx_cal_plate", RXA):
-            alpha_rx = pyro.sample("alpha_rx", dist.Normal(torch.tensor(0.0), torch.tensor(3.0)))
+            alpha_rx = pyro.sample("alpha_rx", dist.Normal(torch.tensor(0.0), torch.tensor(1.0)))
     else:
         alpha_rx = torch.zeros(RXA)
 
@@ -250,19 +258,26 @@ def model(y_rssi, ptx_meas, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, tie_rx
         # Two-way Friis backscatter with β on distance only:
         loss_dist = 40.0 * beta * torch.log10(R)
         loss_freq = 40.0 * torch.log10(4.0 * torch.pi / lam)
-        mu_pr_dbm = P_TX_true + gtx - ctx + grx - crx + rcs - (loss_dist + loss_freq)
+        mu_pr_dbm = P_TX_true + gtx - ctx + grx - crx + rcs - (loss_dist + loss_freq + pol_loss)
 
         # Map to reader RSSI units (offset per RX)
         mu_rssi = a_rx + mu_pr_dbm
 
         # Distance-dependent noise
         if heteroscedastic:
-            # σ(R) = σ_base * (1 + σ_scale * log10(R))
-            # This allows noise to grow with distance
             sigma_per_obs = sigma_base * (1.0 + sigma_scale * torch.log10(R.clamp_min(0.1)))
-            pyro.sample("y", dist.StudentT(nu, mu_rssi, sigma_per_obs), obs=y_rssi)
+            sigma_per_obs = sigma_per_obs.clamp_min(1e-4)  # Prevent negative/zero values
+            if sigma_emp is not None:
+                sigma_total = torch.sqrt(sigma_per_obs**2 + sigma_emp**2)
+            else:
+                sigma_total = sigma_per_obs
+            pyro.sample("y", dist.StudentT(nu, mu_rssi, sigma_total), obs=y_rssi)
         else:
-            pyro.sample("y", dist.StudentT(nu, mu_rssi, sigma_obs), obs=y_rssi)
+            if sigma_emp is not None:
+                sigma_total = torch.sqrt(sigma_obs**2 + sigma_emp**2)
+            else:
+                sigma_total = sigma_obs
+            pyro.sample("y", dist.StudentT(nu, mu_rssi, sigma_total), obs=y_rssi)
 
 
 def fit(df, num_steps=4000, lr=5e-3, seed=0, tie_rx_to_tx=True, learn_rssi_offset=True, 
@@ -300,11 +315,11 @@ def fit(df, num_steps=4000, lr=5e-3, seed=0, tie_rx_to_tx=True, learn_rssi_offse
     
     df_use = _filter_df_for_antenna(df, keep_only_ant, force_monostatic, require_tx_eq_rx)
 
-    y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, meta = make_tensors(
+    y, ptx, lam, R, sigma_emp, tx_idx, TXA, rx_idx, RXA, tag_idx, T, meta = make_tensors(
         df_use, tx_map=tx_map, rx_map=rx_map, tag_map=tag_map, force_monostatic=force_monostatic
     )
 
-    _model = lambda: model(y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, 
+    _model = lambda: model(y, ptx, lam, R, sigma_emp, tx_idx, TXA, rx_idx, RXA, tag_idx, T, 
                           tie_rx_to_tx=tie_rx_to_tx, learn_rssi_offset=learn_rssi_offset,
                           heteroscedastic=heteroscedastic)
     guide  = AutoNormal(_model)
@@ -330,11 +345,11 @@ def fit(df, num_steps=4000, lr=5e-3, seed=0, tie_rx_to_tx=True, learn_rssi_offse
         force_monostatic=force_monostatic,
         heteroscedastic=heteroscedastic
     )
-    tensors = (y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T)
+    tensors = (y, ptx, lam, R, sigma_emp, tx_idx, TXA, rx_idx, RXA, tag_idx, T)
     return guide, mapping, tensors
 
 
-def friis_two_way_dbm(P_tx, Gt, Ct, Gr, Cr, RCS_dbsm, R, lam, beta):
+def friis_two_way_dbm(P_tx, Gt, Ct, Gr, Cr, RCS_dbsm, R, lam, beta, pol_loss):
     """
     Compute the deterministic two-way Friis backscatter received power in dBm.
 
@@ -353,7 +368,7 @@ def friis_two_way_dbm(P_tx, Gt, Ct, Gr, Cr, RCS_dbsm, R, lam, beta):
     """
     loss_dist = 40.0 * beta * torch.log10(R.clamp_min(EPS))
     loss_freq = 40.0 * torch.log10(4.0 * torch.pi / lam.clamp_min(EPS))
-    return P_tx + Gt - Ct + Gr - Cr + RCS_dbsm - (loss_dist + loss_freq)
+    return P_tx + Gt - Ct + Gr - Cr + RCS_dbsm - (loss_dist + loss_freq + pol_loss)
 
 
 # =========================================================
@@ -390,14 +405,14 @@ def posterior_predictive(df, guide, mapping, ns=500, tie_rx_to_tx=True, learn_rs
 
     df_use = _filter_df_for_antenna(df, keep_only_ant, force_monostatic, require_tx_eq_rx)
 
-    y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, _ = make_tensors(
+    y, ptx, lam, R, sigma_emp, tx_idx, TXA, rx_idx, RXA, tag_idx, T, _ = make_tensors(
         df_use, mapping["tx"], mapping["rx"], mapping["tag"], force_monostatic=force_monostatic
     )
 
     # Names to extract from guide
     wanted = {
         "mu_GTX","sigma_GTX","mu_CL","sigma_CL","beta","mu_RCS","sigma_RCS",
-        "G_TX","C_TX","C_RX","RCS_tag","nu_df"
+        "G_TX","C_TX","C_RX","RCS_tag","nu_df","pol_loss"
     }
     if heteroscedastic:
         wanted |= {"sigma_base", "sigma_scale"}
@@ -420,6 +435,7 @@ def posterior_predictive(df, guide, mapping, ns=500, tie_rx_to_tx=True, learn_rs
         G_TX = s["G_TX"]; C_TX = s["C_TX"]; C_RX = s["C_RX"]; RCS = s["RCS_tag"]
         G_RX = G_TX if tie_rx_to_tx else s["G_RX"]
         beta = tr.nodes["beta"]["value"]
+        pol_loss = tr.nodes["pol_loss"]["value"] 
 
         gtx = G_TX.index_select(0, tx_idx)
         grx = G_RX.index_select(0, rx_idx)
@@ -427,7 +443,7 @@ def posterior_predictive(df, guide, mapping, ns=500, tie_rx_to_tx=True, learn_rs
         crx = C_RX.index_select(0, rx_idx)
         rcs = RCS.index_select(0, tag_idx)
 
-        mu_pr_dbm = friis_two_way_dbm(ptx, gtx, ctx, grx, crx, rcs, R, lam, beta)
+        mu_pr_dbm = friis_two_way_dbm(ptx, gtx, ctx, grx, crx, rcs, R, lam, beta, pol_loss)
         pr_samples.append(mu_pr_dbm)
 
         # Map to RSSI and add noise (posterior predictive)
@@ -446,6 +462,9 @@ def posterior_predictive(df, guide, mapping, ns=500, tie_rx_to_tx=True, learn_rs
         else:
             sig = tr.nodes["sigma_obs"]["value"]
         
+        if sigma_emp is not None:
+            sig = torch.sqrt(sig**2 + sigma_emp**2)
+
         mu_rssi = a_rx + mu_pr_dbm
         y_draw  = dist.StudentT(nu, mu_rssi, sig).sample()
         y_samples.append(y_draw)
@@ -489,16 +508,16 @@ def prior_predictive(df, mapping=None, ns=500, tie_rx_to_tx=True, learn_rssi_off
     df_use = _filter_df_for_antenna(df, keep_only_ant, force_monostatic, require_tx_eq_rx)
 
     if mapping is None:
-        y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, _ = make_tensors(
+        y, ptx, lam, R, sigma_emp, tx_idx, TXA, rx_idx, RXA, tag_idx, T, _ = make_tensors(
             df_use, None, None, None, force_monostatic=force_monostatic
         )
     else:
-        y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, _ = make_tensors(
+        y, ptx, lam, R, sigma_emp, tx_idx, TXA, rx_idx, RXA, tag_idx, T, _ = make_tensors(
             df_use, mapping["tx"], mapping["rx"], mapping["tag"], force_monostatic=force_monostatic
         )
 
     pred = Predictive(
-        lambda: model(y, ptx, lam, R, tx_idx, TXA, rx_idx, RXA, tag_idx, T, 
+        lambda: model(y, ptx, lam, R, sigma_emp, tx_idx, TXA, rx_idx, RXA, tag_idx, T, 
                      tie_rx_to_tx=tie_rx_to_tx, learn_rssi_offset=learn_rssi_offset,
                      heteroscedastic=heteroscedastic), 
         num_samples=ns
