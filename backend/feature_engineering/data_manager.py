@@ -111,13 +111,14 @@ def process_file(file_path, data_list) -> None:                                 
         df = pd.read_csv(file_path)                                                                                                   #
                                                                                                                                       # 
         # Check for required columns in the DataFrame                                                                                 #
-        required_cols = ['peakRssi', 'phase', 'channel', 'idHex', 'antenna']                                                          #
+        required_cols = ['peakRssi', 'phase', 'channel', 'idHex', 'antenna', 'moist']                                                          #
         if not all(col in df.columns for col in required_cols):                                                                       #
             missing = [col for col in required_cols if col not in df.columns]                                                         #
             print(f"Warning: Missing columns {missing} in {filename}")                                                                #
             return                                                                                                                    #
         has_power_col = 'power' in df.columns or 'transmitPower' in df.columns                                                        #
-        has_freq_col = 'channel' in df.columns                                                                                        #
+        has_freq_col  = 'channel' in df.columns     
+        has_vwc       = 'moist' in df.columns                                                                                 #
                                                                                                                                       #
         # For each row in the CSV, create a data point                                                                                #
         for _, row in df.iterrows():                                                                                                  #
@@ -131,7 +132,13 @@ def process_file(file_path, data_list) -> None:                                 
             else:                                                                                                                     #
                 frequency_mhz = float(freq_filename)                                                                                  #
                                                                                                                                       #
-            frequency_hz = MHz_to_Hz(frequency_mhz)                                                                                   #
+            frequency_hz = MHz_to_Hz(frequency_mhz)     
+            
+            vwc = None
+            if has_vwc:
+                vwc_raw = row['moist']
+                if isinstance(vwc_raw, (int, float)):
+                    vwc = float(vwc_raw) * 100.00                                                                              #
                                                                                                                                       #
             # Create a row with metadata and measurements                                                                             #
             row_data = {                                                                                                              #                                        
@@ -144,7 +151,8 @@ def process_file(file_path, data_list) -> None:                                 
                 'lambda': get_lambda(frequency_hz),                                                                                   #
                 'antenna': row['antenna'],                                                                                            #
                 'distance': distance,                                                                                                 #
-                'obstacle': obstacle,                                                                                                 #
+                'obstacle': obstacle,
+                'vwc':vwc,                                                                                                 #
                 'tag_name': tag_name,                                                                                                 #
                 'power_dbm': power,                                                                                                   #
                 'filename': filename,                                                                                                 #
