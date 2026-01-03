@@ -207,7 +207,8 @@ def model(y_rssi, ptx_meas, lam, R, sigma_emp, tx_idx, TXA, rx_idx, RXA, tag_idx
     beta = pyro.sample("beta", dist.Normal(torch.tensor(2.0), torch.tensor(0.3)))
 
     # Polarization mismatch loss [dB] - circular antenna to linear tag
-    pol_loss = pyro.sample("pol_loss", dist.Normal(torch.tensor(3.0), torch.tensor(0.1)))
+    # pol_loss = pyro.sample("pol_loss", dist.Normal(torch.tensor(3.0), torch.tensor(0.1)))
+    pol_loss = 3.0  # Fixed to 3 dB for circular-to-linear mismatch
 
     # Tag RCS [dBsm]: per-tag around a mean
     mu_RCS    = pyro.sample("mu_RCS",    dist.Normal(torch.tensor(2.0), torch.tensor(2.0)))
@@ -412,7 +413,7 @@ def posterior_predictive(df, guide, mapping, ns=500, tie_rx_to_tx=True, learn_rs
     # Names to extract from guide
     wanted = {
         "mu_GTX","sigma_GTX","mu_CL","sigma_CL","beta","mu_RCS","sigma_RCS",
-        "G_TX","C_TX","C_RX","RCS_tag","nu_df","pol_loss"
+        "G_TX","C_TX","C_RX","RCS_tag","nu_df"
     }
     if heteroscedastic:
         wanted |= {"sigma_base", "sigma_scale"}
@@ -435,7 +436,8 @@ def posterior_predictive(df, guide, mapping, ns=500, tie_rx_to_tx=True, learn_rs
         G_TX = s["G_TX"]; C_TX = s["C_TX"]; C_RX = s["C_RX"]; RCS = s["RCS_tag"]
         G_RX = G_TX if tie_rx_to_tx else s["G_RX"]
         beta = tr.nodes["beta"]["value"]
-        pol_loss = tr.nodes["pol_loss"]["value"] 
+        #pol_loss = tr.nodes["pol_loss"]["value"] 
+        pol_loss = 3.0  # Fixed to 3 dB for circular-to-linear mismatch
 
         gtx = G_TX.index_select(0, tx_idx)
         grx = G_RX.index_select(0, rx_idx)
