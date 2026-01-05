@@ -12,7 +12,7 @@
             - 0008: 0.15m
             - 000A: 0.25m
 
-        - Step: 5cm
+        - Step: 5cm, 10cm in the near-field.
 
         - Frequency: [865.7, 866.3, 866.9, 867.5] MHz, with frequency hopping
 
