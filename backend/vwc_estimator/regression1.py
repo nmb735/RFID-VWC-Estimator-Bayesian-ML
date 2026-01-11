@@ -18,6 +18,7 @@ import pandas               as     pd           # Data manipulation library.    
 import numpy                as     np           # Numerical computing library.                                                        #
 import pyro.distributions   as     dist         # Probabilistic distributions (Normal, StudentT, etc.).                               #
 import pyro.poutine         as     poutine      # Pyro's effect handling library (for tracing, etc.).                                 #
+from   pathlib              import Path         # For handling filesystem paths.                                                      #
 from   pyro.infer           import SVI          # Stochastic Variational Inference engine.                                            #
 from   pyro.infer           import Trace_ELBO   # Stochastic Variational Inference with ELBO loss.                                    #
 from   pyro.infer           import Predictive   # For prior/posterior predictive sampling.                                            #
@@ -36,14 +37,6 @@ EPS = 1e-6 # Small constant to prevent log(0) or division by zero.              
 
 # =================================================================================================================================== #
 # ---------------------------------------------------------- REGRESSION MODEL ------------------------------------------------------- #
-
-# =========================================================
-# (NEW) Filtering helper: keep only rows from one RX antenna
-#   - Monostatic: filters by df['antenna'] == keep_only_ant
-#   - Bistatic:   filters by df['rx_ant'] == keep_only_ant
-#   - If you also want to force TX==RX for monostatic-only data
-#     in a bistatic table, set require_tx_eq_rx=True.
-# =========================================================
 def _filter_df_for_antenna(df, keep_only_ant=None, force_monostatic=False, require_tx_eq_rx=False):
     """
     Filtering helper function that returns a filtered dataframe containing only rows
@@ -207,8 +200,7 @@ def model(y_rssi, ptx_meas, lam, R, sigma_emp, tx_idx, TXA, rx_idx, RXA, tag_idx
     beta = pyro.sample("beta", dist.Normal(torch.tensor(2.0), torch.tensor(0.3)))
 
     # Polarization mismatch loss [dB] - circular antenna to linear tag
-    # pol_loss = pyro.sample("pol_loss", dist.Normal(torch.tensor(3.0), torch.tensor(0.1)))
-    pol_loss = 3.0  # Fixed to 3 dB for circular-to-linear mismatch
+    pol_loss = 3.0
 
     # Tag RCS [dBsm]: per-tag around a mean
     mu_RCS    = pyro.sample("mu_RCS",    dist.Normal(torch.tensor(2.0), torch.tensor(2.0)))
@@ -267,7 +259,7 @@ def model(y_rssi, ptx_meas, lam, R, sigma_emp, tx_idx, TXA, rx_idx, RXA, tag_idx
         # Distance-dependent noise
         if heteroscedastic:
             sigma_per_obs = sigma_base * (1.0 + sigma_scale * torch.log10(R.clamp_min(0.1)))
-            sigma_per_obs = sigma_per_obs.clamp_min(1e-4)  # Prevent negative/zero values
+            sigma_per_obs = sigma_per_obs.clamp_min(EPS)  # Prevent negative/zero values
             if sigma_emp is not None:
                 sigma_total = torch.sqrt(sigma_per_obs**2 + sigma_emp**2)
             else:
@@ -372,12 +364,6 @@ def friis_two_way_dbm(P_tx, Gt, Ct, Gr, Cr, RCS_dbsm, R, lam, beta, pol_loss):
     return P_tx + Gt - Ct + Gr - Cr + RCS_dbsm - (loss_dist + loss_freq + pol_loss)
 
 
-# =========================================================
-# Posterior predictive
-#   NEW: keep_only_ant parameter mirrors fit() filtering.
-# Returns (y_mean, y_lo, y_hi, y_samples), AND physics-only
-# Pr_dBm posterior (without RSSI offset/noise).
-# =========================================================
 @torch.no_grad()
 def posterior_predictive(df, guide, mapping, ns=500, tie_rx_to_tx=True, learn_rssi_offset=True, 
                         force_monostatic=None, keep_only_ant=None, require_tx_eq_rx=None):
@@ -436,8 +422,7 @@ def posterior_predictive(df, guide, mapping, ns=500, tie_rx_to_tx=True, learn_rs
         G_TX = s["G_TX"]; C_TX = s["C_TX"]; C_RX = s["C_RX"]; RCS = s["RCS_tag"]
         G_RX = G_TX if tie_rx_to_tx else s["G_RX"]
         beta = tr.nodes["beta"]["value"]
-        #pol_loss = tr.nodes["pol_loss"]["value"] 
-        pol_loss = 3.0  # Fixed to 3 dB for circular-to-linear mismatch
+        pol_loss = 3.0
 
         gtx = G_TX.index_select(0, tx_idx)
         grx = G_RX.index_select(0, rx_idx)
@@ -575,4 +560,84 @@ def validation_metrics(y_true, y_mean, y_lo, y_hi):
     picp95 = np.mean((y_true >= y_lo) & (y_true <= y_hi))
 
     return {"MAE": mae, "RMSE": rmse, "PICP_95": picp95}
+
+
+def posterior_summary(guide, model_fn, model_args, num_samples=2000, site_names=None, device="cpu"):
+    """Compute a simple posterior summary (mean, std) for latent sites.
+
+    Parameters
+    ----------
+    guide : pyro.infer.autoguide
+        Trained guide (e.g., AutoNormal).
+    model_fn : callable
+        The Pyro model function (used only to provide site structure for Predictive).
+    model_args : tuple
+        Positional args to pass to model/guide.
+    num_samples : int
+        Number of posterior samples to draw from the guide.
+    site_names : list[str] or None
+        If provided, only those sites are summarized.
+    device : str
+        'cpu' recommended for saving.
+
+    Returns
+    -------
+    dict : {site: {'mean': tensor, 'sd': tensor}}
+    """
+    predictive = Predictive(model_fn, guide=guide, num_samples=num_samples, return_sites=site_names)
+    samples = predictive(*model_args)
+    out = {}
+    for k,v in samples.items():
+        if site_names is not None and k not in site_names:
+            continue
+        # v shape: [S, ...]
+        v = v.detach().to(device)
+        out[k] = {
+            "mean": v.mean(dim=0),
+            "sd":   v.std(dim=0).clamp_min(1e-6),
+        }
+    return out
+
+
+def save_posterior_for_next_stage(path, guide, mapping, model_args, num_samples=3000, site_names=None):
+    """Save regression-1 posterior summary + mappings so regression-2 can reuse as priors.
+
+    This is the simplest way to implement your 'hard prior' cascade described in the thesis plan:
+    Regression-2 loads this file and uses the posterior mean (and optionally std) from regression-1.
+
+    Parameters
+    ----------
+    path : str or Path
+        Output .pt path.
+    guide : pyro guide
+        Trained guide from regression-1.
+    mapping : dict
+        The mapping dict returned by fit() with keys tx/rx/tag. Must be reused in regression-2.
+    model_args : tuple
+        Tensors passed to the regression-1 model (from make_tensors()).
+    num_samples : int
+        Posterior sample count.
+    site_names : list[str] or None
+        Sites to save. If None, we save a reasonable default set.
+    """
+    if site_names is None:
+        site_names = [
+            # global / hyper
+            "mu_GTX","sigma_GTX","mu_GRX","sigma_GRX","mu_CL","sigma_CL",
+            "beta","mu_RCS","sigma_RCS",
+            "nu_df","sigma_base","sigma_scale","sigma_obs",
+            # per-entity
+            "G_TX","G_RX","C_TX","C_RX","RCS_tag","alpha_rx",
+        ]
+    summ = posterior_summary(guide, model, model_args, num_samples=num_samples, site_names=site_names, device="cpu")
+    payload = {
+        "posterior": summ,
+        "mapping": mapping,
+        "site_names": site_names,
+        "num_samples": int(num_samples),
+    }
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(payload, path)
+    return str(path)
 # =================================================================================================================================== #
