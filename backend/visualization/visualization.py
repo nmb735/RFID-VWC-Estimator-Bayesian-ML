@@ -14,11 +14,13 @@ import matplotlib.pyplot                        as plt   # Data visualization.  
 import seaborn                                  as sns   # Statistical data visualization based on matplotlib.                        #
 import numpy                                    as np    # Mathematical functions.                                                    #
 import backend.vwc_estimator.regression1        as reg1  # Regression module for the first regression model.                          #
+import backend.vwc_estimator.regression2_2      as reg2  # Regression module for the second regression model.                         #
 from   matplotlib.gridspec import GridSpec               # Flexible grid layout for subplots.                                         #
 from   pyro                import distributions as dist  # Probabilistic distributions.                                               #
 from   scipy.stats         import gaussian_kde           # Kernel Density Estimation for continuous distributions.                    #
 from   sklearn.metrics     import r2_score               # R² score for regression evaluation.                                        #
 from   scipy.stats         import norm                   # Normal distribution functions.                                             #
+from pathlib import Path
 # =================================================================================================================================== #
 
 
@@ -184,6 +186,7 @@ def plot_rssi_vs_distance_log(dataFrame:pd.DataFrame, tagID:str, txPower = None,
 
     return fig
 
+
 def plot_rssi_vs_distance_log2(dataFrame:pd.DataFrame, tagID:str, txPower = None, frequencyMHz = None, antenna = None) -> None:            
     """                                                                                                                               
     Plots RSSI vs Distance for a specific tag from the provided DataFrame. The goal is to view the relationship
@@ -259,6 +262,7 @@ def plot_rssi_vs_distance_log2(dataFrame:pd.DataFrame, tagID:str, txPower = None
 
     return fig
     
+
 def plot_phase_vs_distance(dataFrame:pd.DataFrame, tagID:str, txPower = None, frequencyMHz = None, antenna = None) -> None:
     """
     Plots Phase vs Distance for a specific tag from the provided DataFrame. The goal is to view the relationship
@@ -660,7 +664,7 @@ def plot_prior_vs_posterior_scalar(prior_samples, guide, name, plot_name, ns=100
     latex_name = plot_name
     ax.set_xlabel(rf'${latex_name}$')
     ax.set_ylabel(r'Probability Density')
-    ax.set_title(rf'Prior vs Posterior: ${latex_name}$')
+    ax.set_title(rf'Prior vs Posterior: {latex_name}')
     ax.legend(frameon=True, fancybox=True)
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
@@ -891,6 +895,85 @@ def plot_single_sample_posterior_pdf(df, guide, mapping, sample_idx, ns=10000, t
     return fig
 
 
+@torch.no_grad()
+def plot_single_sample_posterior_pdf2(df, guide, mapping, sample_idx, ns=10000, tie_rx_to_tx=True, learn_rssi_offset=True, force_monostatic=True):
+    """
+    For a single measurement, plot the posterior predictive PDF of RSSI.
+    
+    Parameters:
+        - df                [pd.DataFrame]  : DataFrame containing the data.
+        - guide             [Pyro.guide]    : The variational guide used for inference.
+        - mapping           [dict]          : Mapping dictionary for data preprocessing.
+        - sample_idx        [int]           : Index of the sample in df to plot.
+        - ns                [int]           : Number of posterior predictive samples.
+        - tie_rx_to_tx      [bool]          : Whether to tie RX gain to TX gain.
+        - learn_rssi_offset [bool]          : Whether to learn RSSI offset.
+        - force_monostatic  [bool]          : Whether to force monostatic configuration.
+    
+    Returns:
+        - fig                [matplotlib.figure.Figure] : The generated plot figure."""
+    
+    df_single = df.iloc[[sample_idx]].copy()
+    y_true_val = df_single['rssi'].values[0]
+
+    # Get posterior predictive samples
+    (_, _, _, y_samples), _ = reg2.posterior_predictive(
+        df_single, guide, mapping, ns, 
+        tie_rx_to_tx=tie_rx_to_tx, 
+        learn_rssi_offset=learn_rssi_offset, 
+        force_monostatic=force_monostatic,
+        keep_only_ant=mapping.get("keep_only_ant", None),  # ← ADD THIS
+        require_tx_eq_rx=False                              # ← ADD THIS
+    )
+    y_samples_np = y_samples.squeeze().detach().cpu().numpy()
+
+    # Create KDE
+    kde = gaussian_kde(y_samples_np)
+    
+    # Statistics
+    mean_pred = y_samples_np.mean()
+    std_pred  = y_samples_np.std()
+    lo_95     = np.percentile(y_samples_np, 2.5)
+    hi_95     = np.percentile(y_samples_np, 97.5)
+    
+    # X-axis range: ±4 std from mean
+    x_min = mean_pred - 4*std_pred
+    x_max = mean_pred + 4*std_pred
+    xs    = np.linspace(x_min, x_max, 500)
+    pdf   = kde(xs)
+    
+    # Create figure
+    fig, ax = plt.subplots(figsize=(8, 5))
+    
+    # Plot smooth PDF curve
+    ax.plot(xs, pdf, linewidth=3, color='steelblue', label='Posterior predictive', zorder=3)
+    ax.fill_between(xs, pdf, alpha=0.25, color='steelblue', zorder=1)
+    
+    # Highlight 95% credible interval
+    mask = (xs >= lo_95) & (xs <= hi_95)
+    ax.fill_between(xs[mask], pdf[mask], alpha=0.4, color='dodgerblue', label=f'95\% CI: [{lo_95:.2f}, {hi_95:.2f}]', zorder=2)
+    
+    # Add vertical lines for key statistics
+    ax.axvline(y_true_val, color='red', linewidth=2.5, linestyle='--', label=f'Observed: {y_true_val:.2f} dBm', zorder=4)
+    ax.axvline(mean_pred, color='darkblue', linewidth=2, linestyle='-', alpha=0.7, label=f'Mean: {mean_pred:.2f} dBm', zorder=4)
+    
+    # Annotations
+    ax.set_xlabel('RSSI (dBm)', fontsize=12)
+    ax.set_ylabel('Probability density', fontsize=12)
+    ax.set_title(f'Posterior Predictive Distribution (Sample {sample_idx})', fontsize=13, fontweight='bold')
+    ax.legend(frameon=True, loc='best', fontsize=10)
+    ax.grid(True, alpha=0.25, linestyle=':', linewidth=0.5)
+    
+    # Add text box with statistics
+    textstr = f'$\mu$ = {mean_pred:.2f} dBm\n$\sigma$ = {std_pred:.2f} dB\n' \
+              f'Residual = {y_true_val - mean_pred:.2f} dB'
+    props = dict(boxstyle='round', facecolor='wheat', alpha=0.5)
+    ax.text(0.02, 0.98, textstr, transform=ax.transAxes, fontsize=10, verticalalignment='top', bbox=props)
+    
+    plt.tight_layout()
+    return fig
+
+
 def plot_distance_sweep_with_friis_prior(df, guide, mapping, filter_power, filter_freq, 
                                           ns=2000, tie_rx_to_tx=True, 
                                           learn_rssi_offset=True,
@@ -986,6 +1069,558 @@ def plot_distance_sweep_with_friis_prior(df, guide, mapping, filter_power, filte
     ax.legend(frameon=True, loc='best')
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
+    
+    return fig
+
+
+# Add this function after the existing plot_single_sample_posterior_pdf function
+
+@torch.no_grad()
+def plot_single_sample_posterior_pdf_r2(df, guide, mapping, sample_idx, ns=10000, tie_rx_to_tx=True, learn_rssi_offset=True, force_monostatic=True, ci_method='hdi'):
+    """
+    For a single measurement, plot the posterior predictive PDF of RSSI using regression2_2.
+    
+    Parameters:
+        - df                [pd.DataFrame]  : DataFrame containing the data.
+        - guide             [Pyro.guide]    : The variational guide used for inference.
+        - mapping           [dict]          : Mapping dictionary for data preprocessing.
+        - sample_idx        [int]           : Index of the sample in df to plot.
+        - ns                [int]           : Number of posterior predictive samples.
+        - tie_rx_to_tx      [bool]          : Whether to tie RX gain to TX gain.
+        - learn_rssi_offset [bool]          : Whether to learn RSSI offset.
+        - force_monostatic  [bool]          : Whether to force monostatic configuration.
+    
+    Returns:
+        - fig                [matplotlib.figure.Figure] : The generated plot figure.
+    """
+    
+    df_single = df.iloc[[sample_idx]].copy()
+    y_true_val = df_single['rssi'].values[0]
+
+    # Get posterior predictive samples using regression2_2
+    (_, _, _, y_samples), _ = reg2.posterior_predictive(
+        df_single, guide, mapping, ns, 
+        tie_rx_to_tx=tie_rx_to_tx, 
+        learn_rssi_offset=learn_rssi_offset, 
+        force_monostatic=force_monostatic,
+        keep_only_ant=mapping.get("keep_only_ant", None),
+        require_tx_eq_rx=False,
+        ci_method=ci_method
+    )
+    y_samples_np = y_samples.squeeze().detach().cpu().numpy()
+
+    # Create KDE
+    kde = gaussian_kde(y_samples_np)
+    
+    # Statistics
+    mean_pred = y_samples_np.mean()
+    std_pred  = y_samples_np.std()
+    lo_95     = np.percentile(y_samples_np, 2.5)
+    hi_95     = np.percentile(y_samples_np, 97.5)
+    
+    # X-axis range: ±4 std from mean
+    x_min = mean_pred - 4*std_pred
+    x_max = mean_pred + 4*std_pred
+    xs    = np.linspace(x_min, x_max, 500)
+    pdf   = kde(xs)
+    
+    # Create figure
+    fig, ax = plt.subplots(figsize=(6, 4))
+    
+    # Plot smooth PDF curve
+    ax.plot(xs, pdf, linewidth=2.5, color='blue', label='Posterior predictive', alpha=0.9)
+    ax.fill_between(xs, pdf, alpha=0.3, color='blue')
+    
+    # Highlight 95% credible interval
+    mask = (xs >= lo_95) & (xs <= hi_95)
+    ax.fill_between(xs[mask], pdf[mask], alpha=0.5, color='lightblue', 
+                    label=fr'95\% CI: [{lo_95:.2f}, {hi_95:.2f}]')
+    
+    # Add vertical lines for key statistics
+    ax.axvline(y_true_val, color='red', linewidth=2, linestyle='--', 
+               label=f'Observed: {y_true_val:.2f} dBm', alpha=0.8)
+    ax.axvline(mean_pred, color='green', linewidth=2, linestyle='-', 
+               alpha=0.7, label=f'Mean: {mean_pred:.2f} dBm')
+    
+    # Annotations
+    ax.set_xlabel('RSSI [dBm]')
+    ax.set_ylabel('Probability Density')
+    ax.set_title(f'Posterior Predictive Distribution (Sample {sample_idx})', fontweight='bold')
+    ax.legend(frameon=True, fancybox=True)  # Same as alpha/beta plots
+    ax.grid(True, alpha=0.3)  # Same as alpha/beta plots
+    
+    # Add text box with statistics
+    textstr = f'$\mu$ = {mean_pred:.2f} dBm\n$\sigma$ = {std_pred:.2f} dB\n' \
+              f'Residual = {y_true_val - mean_pred:.2f} dB'
+    props = dict(boxstyle='round', facecolor='white', alpha=0.5)
+    ax.text(0.02, 0.98, textstr, transform=ax.transAxes, fontsize=10, verticalalignment='top', bbox=props)
+
+    ax.set_ylim(bottom=0)
+    ax.margins(y=0)  # Remove y-axis padding
+    
+    plt.tight_layout()
+    return fig
+
+
+def plot_distance_sweep_r2(df, guide, mapping, filter_power, filter_freq, 
+                          ns=2000, tie_rx_to_tx=True, 
+                          learn_rssi_offset=True,
+                          force_monostatic=True):
+    """
+    Plot RSSI vs distance with observed and posterior predictive using regression2_2.
+    """
+    # Filter data FIRST
+    df_plot = df[
+        (np.abs(df['power_dbm'] - filter_power) < 0.1) & 
+        (np.abs(df['frequencyMHz'] - filter_freq) < 1.0)
+    ].copy()
+    
+    if len(df_plot) == 0:
+        print("No data matching filters!")
+        return None
+    
+    # Sort and reset index to ensure clean indexing
+    df_plot = df_plot.sort_values('distance').reset_index(drop=True)
+    
+    keep_only_ant = mapping.get("keep_only_ant", None)
+    
+    # Get posterior predictions using regression2_2
+    (y_mean, y_lo, y_hi, _), _ = reg2.posterior_predictive(
+        df_plot, 
+        guide, 
+        mapping, 
+        ns, 
+        tie_rx_to_tx=tie_rx_to_tx,
+        learn_rssi_offset=learn_rssi_offset,
+        force_monostatic=force_monostatic,
+        keep_only_ant=keep_only_ant,
+        require_tx_eq_rx=False
+    )
+    
+    y_true = torch.tensor(df_plot['rssi'].values, dtype=torch.float32)
+    distances = df_plot['distance'].values
+    
+    # Filter to match what posterior_predictive does
+    if keep_only_ant is not None:
+        df_plot = df_plot[df_plot['antenna'] == keep_only_ant].reset_index(drop=True)
+        y_true = torch.tensor(df_plot['rssi'].values, dtype=torch.float32)
+        distances = df_plot['distance'].values
+    
+    # Create plot
+    fig, ax = plt.subplots(figsize=(10, 6))
+    ax.scatter(distances, y_true.numpy(), s=40, alpha=0.7, 
+               edgecolors='k', linewidths=0.5, label='Observed', zorder=3)
+    ax.plot(distances, y_mean.numpy(), linewidth=2.5, color='blue',
+            label='Posterior predictive (mean)', zorder=2)
+    ax.fill_between(distances, y_lo.numpy(), y_hi.numpy(), 
+                     alpha=0.3, color='blue', label='95% CI', zorder=1)
+    
+    ax.set_xlabel('Distance [m]')
+    ax.set_ylabel('RSSI [dBm]')
+    ax.set_title(f'RSSI vs Distance (Antenna {keep_only_ant}): '
+                 f'$P_{{TX}}={filter_power:.1f}$ dBm, '
+                 f'$f={filter_freq:.0f}$ MHz')
+    ax.legend(frameon=True, loc='best')
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    
+    return fig
+
+# Add this function after plot_beta_posterior
+
+def plot_alpha_posterior(guide, show_prior=True, ns=10000):
+    """
+    Plot the posterior distribution of alpha parameter (soil attenuation) with continuous PDF.
+
+    Parameters:
+        - guide      [Pyro.guide] : The variational guide used for inference.
+        - show_prior [bool]       : Whether to plot the prior distribution.
+        - ns         [int]        : Number of samples to draw from the posterior.
+
+    Returns:
+        - fig        [matplotlib.figure.Figure] : The generated plot figure.
+    """
+    fig, ax = plt.subplots(figsize=(6, 4))
+    
+    # Sample alpha from the posterior
+    with torch.no_grad():
+        alpha_samples = []
+        for _ in range(ns):
+            sample = guide()
+            if "alpha" in sample:
+                alpha_samples.append(sample["alpha"].item())
+        alpha_samples = np.array(alpha_samples)
+    
+    # Posterior
+    post_kde  = gaussian_kde(alpha_samples)
+    post_mean = alpha_samples.mean()
+    post_sd   = alpha_samples.std()
+    
+    x_min = post_mean - 4*post_sd
+    x_max = post_mean + 4*post_sd
+    xs    = np.linspace(x_min, x_max, 500)
+    
+    pdf_post = post_kde(xs)
+    ax.plot(xs, pdf_post, label=rf'Posterior ($\mu={post_mean:.2f}, \sigma={post_sd:.2f}$)', linewidth=2.5, color='blue')
+    ax.fill_between(xs, pdf_post, alpha=0.3, color='blue')
+    
+    # Prior: N(0, 10) from model definition
+    if show_prior:
+        prior_mean = 0.0
+        prior_sd   = 10.0
+        xs_prior   = np.linspace(prior_mean - 4*prior_sd, prior_mean + 4*prior_sd, 500)
+        pdf_prior  = norm.pdf(xs_prior, loc=prior_mean, scale=prior_sd)
+        ax.plot(xs_prior, pdf_prior, label=r'Prior ($\mu=0.0, \sigma=10.0$)', linewidth=2, linestyle='--', color='gray', alpha=0.8)
+    
+    ax.set_xlabel(r'$\alpha$ (soil attenuation coefficient)')
+    ax.set_ylabel(r'Probability density')
+    ax.set_title(r'Posterior Distribution of $\alpha$')
+    ax.legend(frameon=True, fancybox=True)
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    return fig
+
+
+def plot_distance_sweep2(df, guide, mapping, filter_power, filter_freq, 
+                                          ns=2000, tie_rx_to_tx=True, 
+                                          learn_rssi_offset=True,
+                                          force_monostatic=True, ci_method='hdi'):
+    """
+    Plot RSSI vs distance with observed, posterior, and Friis prior.
+    """
+    # Filter data FIRST
+    df_plot = df[
+        (np.abs(df['power_dbm'] - filter_power) < 0.1) & 
+        (np.abs(df['frequencyMHz'] - filter_freq) < 1.0)
+    ].copy()
+    
+    if len(df_plot) == 0:
+        print("No data matching filters!")
+        return None
+    
+    # Sort and reset index to ensure clean indexing
+    df_plot = df_plot.sort_values('distance').reset_index(drop=True)
+    
+    print(f"DEBUG: Filtered df_plot has {len(df_plot)} rows")
+    
+    keep_only_ant = mapping.get("keep_only_ant", None)
+    print(f"DEBUG: Using keep_only_ant = {keep_only_ant}")
+    
+    # Get posterior predictions ONLY for filtered data
+    (y_mean, y_lo, y_hi, _), _ = reg2.posterior_predictive(
+        df_plot, 
+        guide, 
+        mapping, 
+        ns, 
+        tie_rx_to_tx=tie_rx_to_tx,
+        learn_rssi_offset=learn_rssi_offset,
+        force_monostatic=force_monostatic,
+        keep_only_ant=keep_only_ant,  # ← USE SAME AS TRAINING!
+        require_tx_eq_rx=False,
+        ci_method=ci_method
+    )
+    
+    y_true = torch.tensor(df_plot['rssi'].values, dtype=torch.float32)
+    distances = df_plot['distance'].values
+    
+    # After filtering, y_true and distances should match y_mean
+    # But we need to filter df_plot AGAIN to match what posterior_predictive does
+    if keep_only_ant is not None:
+        df_plot = df_plot[df_plot['antenna'] == keep_only_ant].reset_index(drop=True)
+        y_true = torch.tensor(df_plot['rssi'].values, dtype=torch.float32)
+        distances = df_plot['distance'].values
+    
+    # Verify shapes match
+    print(f"DEBUG: After antenna filter - distances.shape = {distances.shape}")
+    print(f"DEBUG: y_mean.shape = {y_mean.shape}")
+    print(f"DEBUG: y_true.shape = {y_true.shape}")
+    
+    assert len(distances) == len(y_mean) == len(y_true), \
+        f"Shape mismatch: distances={len(distances)}, y_mean={len(y_mean)}, y_true={len(y_true)}"
+    
+    
+    # Create plot
+    fig, ax = plt.subplots(figsize=(10, 6))
+    ax.scatter(distances, y_true.numpy(), s=40, alpha=0.7, 
+               edgecolors='k', linewidths=0.5, label='Observed', zorder=3)
+    ax.plot(distances, y_mean.numpy(), linewidth=2.5, color='blue',
+            label='Posterior predictive (mean)', zorder=2)
+    ax.fill_between(distances, y_lo.numpy(), y_hi.numpy(), 
+                     alpha=0.3, color='blue', label=r'95\% CI', zorder=1)
+    
+    ax.set_xlabel('Distance [m]')
+    ax.set_ylabel('RSSI [dBm]')
+    ax.set_title(f'RSSI vs Distance (Antenna {keep_only_ant}): '
+                 f'$P_{{TX}}={filter_power:.1f}$ dBm, '
+                 f'$f={filter_freq:.0f}$ MHz')
+    ax.legend(frameon=True, loc='best')
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    
+    return fig
+
+
+
+def plot_distance_sweep_optimized(df, guide, mapping, filter_power, filter_freq, 
+                                 ns=3000, tie_rx_to_tx=True, 
+                                 learn_rssi_offset=True, force_monostatic=True, ci_method='hdi'):
+    """
+    Enhanced distance sweep plot with optimized uncertainty quantification.
+    """
+    # Filter data FIRST
+    df_plot = df[
+        (np.abs(df['power_dbm'] - filter_power) < 0.1) & 
+        (np.abs(df['frequencyMHz'] - filter_freq) < 1.0)
+    ].copy()
+    
+    if len(df_plot) == 0:
+        print("No data after filtering!")
+        return None
+    
+    # Sort and reset index to ensure clean indexing
+    df_plot = df_plot.sort_values('distance').reset_index(drop=True)
+    
+    print(f"DEBUG: Filtered df_plot has {len(df_plot)} rows")
+    
+    keep_only_ant = mapping.get("keep_only_ant", None)
+    print(f"DEBUG: Using keep_only_ant = {keep_only_ant}")
+    
+    # Get posterior predictions with more samples for smoother CIs
+    results = reg2.posterior_predictive(
+        df_plot, guide, mapping, ns,
+        tie_rx_to_tx=tie_rx_to_tx,
+        learn_rssi_offset=learn_rssi_offset,
+        force_monostatic=force_monostatic,
+        keep_only_ant=keep_only_ant,
+        require_tx_eq_rx=False,
+        return_full_samples=True,
+        ci_method=ci_method
+    )
+
+    y_true = torch.tensor(df_plot['rssi'].values, dtype=torch.float32)
+    distances = df_plot['distance'].values
+    
+    # Filter for antenna consistency
+    if keep_only_ant is not None:
+        mask = df_plot['antenna'] == keep_only_ant
+        y_true = y_true[mask]
+        distances = distances[mask]
+    
+    y_mean, y_lo, y_hi, y_samples = results['y']
+    epistemic_mean, epistemic_lo, epistemic_hi = results['epistemic']
+    aleatoric_mean = results['aleatoric']
+    
+    # Verify shapes match
+    print(f"DEBUG: After antenna filter - distances.shape = {distances.shape}")
+    print(f"DEBUG: y_mean.shape = {y_mean.shape}")
+    print(f"DEBUG: y_true.shape = {y_true.shape}")
+    
+    # Create enhanced plot
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4))
+    
+    # Main plot with both epistemic and total uncertainty
+    ax1.fill_between(distances, y_lo.numpy(), y_hi.numpy(), 
+                     alpha=0.25, color='lightsteelblue', label=r'Total (95\% CI)', zorder=1)
+    
+    # Epistemic uncertainty (narrower, foreground layer) - PUT UP FRONT
+    ax1.fill_between(distances, epistemic_lo.numpy(), epistemic_hi.numpy(), 
+                     alpha=0.35, color='lightcoral', label=r'Epistemic (95\% CI)', zorder=2)
+    
+    # Mean prediction (keep the red you love!)
+    ax1.plot(distances, y_mean.numpy(), linewidth=3, color='crimson',
+            label=r'Posterior Mean ($\mu$)', zorder=4)
+    
+    # Observed data points on top
+    ax1.scatter(distances, y_true.numpy(), s=40, alpha=0.8, color='black',
+               edgecolors='white', linewidths=0.8, label='Observed', zorder=5)
+    
+    ax1.set_xlabel('Distance [m]')
+    ax1.set_ylabel('RSSI [dBm]')
+    ax1.set_title(f'Posterior Predictive with Uncertainty (Antenna {keep_only_ant})')
+    ax1.legend(frameon=True, loc='best')
+    ax1.grid(True, alpha=0.3)
+
+    ax1.set_xlim(left=0.7)
+    ax1.margins(x=0)  # Remove x-axis padding
+    
+    # Uncertainty decomposition plot
+    epistemic_width = (epistemic_hi - epistemic_lo).numpy()
+    aleatoric_width = 2 * 1.96 * aleatoric_mean.numpy()  # ±1.96σ ≈ 95%
+    total_width = (y_hi - y_lo).numpy()
+    
+    ax2.plot(distances, epistemic_width, 'o-', color='coral', 
+             label='Epistemic width', markersize=5, linewidth=2)
+    ax2.plot(distances, aleatoric_width, 's-', color='forestgreen', 
+             label='Aleatoric width', markersize=5, linewidth=2)
+    ax2.plot(distances, total_width, '^-', color='steelblue', 
+             label='Total width', markersize=5, linewidth=2)
+    
+    ax2.set_xlabel('Distance [m]')
+    ax2.set_ylabel(r'95\% CI Width [dB]')
+    ax2.set_title('Uncertainty Decomposition')
+    ax2.legend(frameon=True, loc='best')
+    ax2.grid(True, alpha=0.3)
+
+    # SET RIGHT PLOT AXES TO START AT ZERO (BOTH X AND Y)
+    ax2.set_xlim(left=0.7)
+    ax2.set_ylim(bottom=0)
+    ax2.margins(x=0, y=0)  # Remove both x and y padding
+    
+    plt.tight_layout()
+    return fig
+
+
+def vwc_attenuation_dbm(vwc_percent):
+    """
+    Quadratic VWC attenuation function.
+    
+    Parameters:
+        vwc_percent: VWC in percentage (0-100%)
+    
+    Returns:
+        attenuation_db: Additional attenuation in dB due to VWC
+    """
+    return 0.008164143316 * vwc_percent**2 + 0.454804866231 * vwc_percent - 0.102465327123
+
+
+def plot_vwc_validation(results_df, output_dir=None):
+    """
+    Create comprehensive VWC validation plots.
+    """
+    fig, axes = plt.subplots(2, 2, figsize=(12, 10))
+    
+    # 1. True vs Estimated VWC
+    ax1 = axes[0, 0]
+    ax1.scatter(results_df['true_vwc'], results_df['estimated_vwc'], 
+               alpha=0.7, s=50, edgecolors='black', linewidth=0.5)
+    ax1.plot([0, 25], [0, 25], 'r--', linewidth=2, label='Perfect estimation')
+    ax1.set_xlabel(r'True VWC (\%)')
+    ax1.set_ylabel(r'Estimated VWC (\%)')
+    ax1.set_title('VWC Estimation Accuracy')
+    ax1.legend()
+    ax1.grid(True, alpha=0.3)
+    
+    # 2. Credible intervals
+    ax2 = axes[0, 1]
+    for i, row in results_df.iterrows():
+        color = 'green' if row['coverage'] else 'red'
+        ax2.plot([row['true_vwc'], row['true_vwc']], 
+                [row['vwc_lo'], row['vwc_hi']], 
+                color=color, alpha=0.7, linewidth=2)
+        ax2.scatter(row['true_vwc'], row['estimated_vwc'], 
+                   color=color, s=30, alpha=0.8)
+    
+    ax2.plot([0, 25], [0, 25], 'k--', linewidth=1, label='Perfect Estimation')
+    ax2.set_xlabel(r'True VWC (\%)')
+    ax2.set_ylabel(r'Estimated VWC (\%) with 95\% CI')
+    ax2.set_title('Credible Interval Coverage')
+    ax2.legend()
+    ax2.grid(True, alpha=0.3)
+    
+    # 3. Attenuation vs VWC
+    ax3 = axes[1, 0]
+    ax3.scatter(results_df['true_vwc'], results_df['attenuation'], 
+               alpha=0.7, s=50, edgecolors='black', linewidth=0.5)
+    
+    # Plot theoretical curve
+    vwc_theory = np.linspace(0, 25, 100)
+    atten_theory = vwc_attenuation_dbm(vwc_theory)
+    ax3.plot(vwc_theory, atten_theory, 'r-', linewidth=2, 
+            label='Theoretical VWC curve')
+    
+    ax3.set_xlabel(r'True VWC (\%)')
+    ax3.set_ylabel('Measured Attenuation (dB)')
+    ax3.set_title('VWC vs Attenuation')
+    ax3.legend()
+    ax3.grid(True, alpha=0.3)
+    
+    # 4. Residuals
+    ax4 = axes[1, 1]
+    residuals = results_df['estimated_vwc'] - results_df['true_vwc']
+    ax4.scatter(results_df['true_vwc'], residuals, 
+               alpha=0.7, s=50, edgecolors='black', linewidth=0.5)
+    ax4.axhline(y=0, color='red', linestyle='--', linewidth=2)
+    ax4.set_xlabel(r'True VWC (\%)')
+    ax4.set_ylabel(r'Estimation Error (\%)')
+    ax4.set_title('VWC Estimation Residuals')
+    ax4.grid(True, alpha=0.3)
+    
+    plt.tight_layout()
+    
+    if output_dir:
+        plt.savefig(output_dir / 'vwc_validation_comprehensive.png', 
+                   dpi=600, bbox_inches='tight')
+    
+    return fig
+
+
+# Add this function after the existing plot_vwc_validation function
+
+def plot_vwc_estimation_results(results_df, output_dir=None, save_name="vwc_estimation_results"):
+    """
+    Create a single comprehensive VWC estimation results plot with perfect estimation line and credible intervals.
+    """
+    fig, ax = plt.subplots(figsize=(6, 4))
+    
+    # Sort by true VWC for smoother plotting
+    results_sorted = results_df.sort_values('true_vwc')
+    
+    # Perfect estimation line (diagonal)
+    vwc_range = [0, max(20, results_df['true_vwc'].max() + 2)]
+    ax.plot(vwc_range, vwc_range, 'k--', linewidth=2, label='Perfect Estimation', alpha=0.7, zorder=1)
+    
+    # Plot credible intervals as bands
+    # Group by true VWC and calculate statistics
+    vwc_stats = results_sorted.groupby('true_vwc').agg({
+        'estimated_vwc': ['mean', 'std'],
+        'vwc_lo': 'mean',
+        'vwc_hi': 'mean',
+        'coverage': 'mean'
+    }).reset_index()
+    
+    # Flatten column names
+    vwc_stats.columns = ['true_vwc', 'est_mean', 'est_std', 'vwc_lo_mean', 'vwc_hi_mean', 'coverage_rate']
+    
+    # Plot confidence bands
+    ax.fill_between(vwc_stats['true_vwc'], vwc_stats['vwc_lo_mean'], vwc_stats['vwc_hi_mean'], 
+                    alpha=0.3, color='lightblue', label=r'95\% Credible Intervals', zorder=2)
+        
+    # Plot mean estimates as a line
+    ax.plot(vwc_stats['true_vwc'], vwc_stats['est_mean'], 'o-', 
+            color=COLOR_PRIMARY, linewidth=2, markersize=6, 
+            label='Mean Estimates', zorder=4)
+    
+    # Calculate and display metrics
+    mae = np.mean(np.abs(results_df['estimated_vwc'] - results_df['true_vwc']))
+    rmse = np.sqrt(np.mean((results_df['estimated_vwc'] - results_df['true_vwc'])**2))
+    coverage = np.mean(results_df['coverage'])
+    
+    # Formatting
+    ax.set_xlabel(r'True VWC (\%)')
+    ax.set_ylabel(r'Estimated VWC (\%)')
+    ax.set_title('VWC Estimation Results')
+    ax.legend(frameon=True, loc='upper left')
+    ax.grid(True, alpha=0.3, color=COLOR_LIGHT_GRAY, linestyle=':')
+    
+    # Add statistics text box
+    textstr = rf'MAE: {mae:.2f}$\%$\nRMSE: {rmse:.2f}\$\%$'
+    props = dict(boxstyle='round', facecolor='white', alpha=0.8)
+    ax.text(0.98, 0.02, textstr, transform=ax.transAxes, 
+            verticalalignment='bottom', horizontalalignment='right', bbox=props)
+    
+    # Set equal aspect and limits
+    max_val = max(vwc_range[1], results_df['estimated_vwc'].max() + 2)
+    ax.set_xlim(0, max_val)
+    ax.set_ylim(0, max_val)
+    #ax.set_aspect('equal')
+    
+    plt.tight_layout()
+    
+    # Save if requested
+    if output_dir:
+        save_path = Path(output_dir) / f"{save_name}.png"
+        fig.savefig(save_path, dpi=600, bbox_inches='tight')
+        print(f"✅ Plot saved: {save_path}")
     
     return fig
 # =================================================================================================================================== #

@@ -95,8 +95,8 @@ def process_file(file_path, data_list) -> None:                                 
     """                                                                                                                               #
     try:                                                                                                                              #
         filename = os.path.basename(file_path)                                                                                        #
-        pattern = r'(\d{8}_\d+)gui_([a-zA-Z]+)_M\d+_(\d+\.\d+)MHz_(\d+\.\d+)m_(\w+)_(\d+\.\d+)dBm\.csv'                               #
-        match = re.match(pattern, filename)                                                                                           #
+        pattern = r'(\d{8}_\d+)gui_([a-zA-Z]+)_M\d+_(\d+\.\d+)MHz_(\d+\.\d+)m_(.+?)_(\d+\.\d+)dBm\.csv'
+        match = re.match(pattern, filename)                                                                                          #
         if not match:                                                                                                                 #
             print(f"Warning: Filename {filename} doesn't match expected pattern.")                                                    #
             return                                                                                                                    #
@@ -111,7 +111,7 @@ def process_file(file_path, data_list) -> None:                                 
         df = pd.read_csv(file_path)                                                                                                   #
                                                                                                                                       # 
         # Check for required columns in the DataFrame                                                                                 #
-        required_cols = ['peakRssi', 'phase', 'channel', 'idHex', 'antenna', 'moist']                                                          #
+        required_cols = ['peakRssi', 'phase', 'channel', 'idHex', 'antenna', 'moist', 'depth']                                                          #
         if not all(col in df.columns for col in required_cols):                                                                       #
             missing = [col for col in required_cols if col not in df.columns]                                                         #
             print(f"Warning: Missing columns {missing} in {filename}")                                                                #
@@ -150,7 +150,8 @@ def process_file(file_path, data_list) -> None:                                 
                 'frequencyMHz': frequency_mhz,                                                                                        #                                       
                 'lambda': get_lambda(frequency_hz),                                                                                   #
                 'antenna': row['antenna'],                                                                                            #
-                'distance': distance,                                                                                                 #
+                'distance': distance,
+                'depth': row['depth'],                                                                                                 #
                 'obstacle': obstacle,
                 'vwc':vwc,                                                                                                 #
                 'tag_name': tag_name,                                                                                                 #

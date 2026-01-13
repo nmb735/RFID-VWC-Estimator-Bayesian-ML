@@ -40,7 +40,7 @@ from sklearn.metrics                    import mean_absolute_error # Mean Absolu
 # =================================================================================================================================== #
 # ------------------------------------------------------- FEATURE ENGINEERING ------------------------------------------------------- #
 def build_snapshot_features(measurement_df: pd.DataFrame, tag_filter: Optional[str] = None, 
-                            group_by: Optional[List[str]] = None) -> Tuple[pd.DataFrame, List[str]]:
+                            group_by: Optional[List[str]] = None, include_moisture_features: bool = True) -> Tuple[pd.DataFrame, List[str]]:
     """
     Build snapshot-level features for the distance estimation NN (Physical Parameter Extraction NN).
 
@@ -85,7 +85,14 @@ def build_snapshot_features(measurement_df: pd.DataFrame, tag_filter: Optional[s
     df.rename(columns=col_map, inplace=True)
     
     # Verify all required columns are present
-    required_cols = ['rssi', 'phase', 'channel', 'antenna', 'power_dbm', 'EPC', 'obstacle', 'distance', 'filename']
+    required_cols = ['rssi', 'phase', 'channel', 'antenna', 'power_dbm', 'EPC', 'distance', 'filename']
+
+    # Add moisture column to requirements if we want to use it as a feature
+    if include_moisture_features and 'moist' in measurement_df.columns:
+        required_cols.append('moist')
+    elif 'obstacle' in measurement_df.columns:
+        required_cols.append('obstacle')
+
     for col in required_cols:
         if col not in df.columns:
             raise ValueError(f"Missing required column: '{col}' in DataFrame. Available columns: {df.columns.tolist()}")
@@ -96,11 +103,20 @@ def build_snapshot_features(measurement_df: pd.DataFrame, tag_filter: Optional[s
 
     # STEP 4: (Optional) Define grouping columns
     if group_by is None:
-        if "filename" in df.columns:
-            group_by = ["distance", "obstacle", "EPC", "filename", "channel"]
+        base_groups = ["distance", "EPC", "filename", "channel"]
+        
+        # Add moisture grouping - you have options here:
+        if include_moisture_features and 'moist' in df.columns:
+            # Option A: Group by exact moisture values (if you have discrete levels)
+            group_by = base_groups + ["moist"]
+            
+            # Option B: Group by moisture bins for more robust training
+            # df['moist_bin'] = pd.cut(df['moist'], bins=5, labels=['very_dry', 'dry', 'medium', 'wet', 'very_wet'])
+            # group_by = base_groups + ["moist_bin"]
+        elif 'obstacle' in df.columns:
+            group_by = base_groups + ["obstacle"]
         else:
-            # Fallback: no filename; just group by distance + obstacle + EPC + channel
-            group_by = ["distance", "obstacle", "EPC", "channel"]
+            group_by = base_groups
 
     # STEP 5: Get unique frequency channels for one-hot encoding
     unique_channels = sorted(df['channel'].unique())
@@ -108,12 +124,17 @@ def build_snapshot_features(measurement_df: pd.DataFrame, tag_filter: Optional[s
     # STEP 6: Group by the specified columns to create snapshots
     rows: List[Dict] = []
     for group_keys, group in df.groupby(group_by):
-        # Extract grouping values
         group_dict = dict(zip(group_by, group_keys))
 
         distance = float(group_dict['distance'])
-        obstacle = group_dict['obstacle']
         channel = group_dict['channel']
+        
+        # Extract moisture information
+        moisture_level = None
+        if 'moist' in group_dict:
+            moisture_level = float(group_dict['moist'])
+        elif 'obstacle' in group_dict:
+            moisture_level = group_dict['obstacle'] 
 
         # Frequency Features
         freq_mhz = float(channel)
@@ -122,9 +143,19 @@ def build_snapshot_features(measurement_df: pd.DataFrame, tag_filter: Optional[s
 
         feature_row: Dict[str, float] = {
             'distance': distance,
-            'obstacle': obstacle,
             'wavelength': lam
         }
+
+        # Add moisture as a continuous feature
+        if include_moisture_features and moisture_level is not None:
+            if isinstance(moisture_level, (int, float)):
+                feature_row['moisture_level'] = float(moisture_level)
+                # Optional: Add polynomial moisture features for non-linear effects
+                feature_row['moisture_squared'] = float(moisture_level ** 2)
+                feature_row['moisture_cubed'] = float(moisture_level ** 3)
+            else:
+                # For categorical obstacle values, keep the obstacle for metadata
+                feature_row['obstacle'] = moisture_level
 
         # One-hot encode frequency channels
         for ch in unique_channels:
