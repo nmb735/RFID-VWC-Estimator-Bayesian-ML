@@ -24,7 +24,7 @@ from   datetime         import datetime     # Date and time handling.           
 # ---------------------------------------------------------- CONFIGURATION ---------------------------------------------------------- #
 FRONTEND_MQTT_BROKER = "localhost"                                                                                                    #
 FRONTEND_MQTT_PORT   = 18300                                                                                                          #
-BACKEND_MQTT_BROKER  = "158.109.73.184"                                                                                               #
+BACKEND_MQTT_BROKER  = "158.109.66.170"                                                                                               #
 BACKEND_MQTT_PORT    = 1883                                                                                                           #
 BACKEND_TOPIC        = "rfid/distance_estimation"                                                                                     #
 MEASUREMENT_DURATION = 5                             # Duration of each measurement cycle [seconds]                                   #
@@ -291,8 +291,22 @@ class FrontendDataCollector:
             features['rssi_avg']   = 0.0
             features['phase_avg']  = 0.0
         
+        # 🆕 ADD MOISTURE FEATURES (if model expects them)
+        # Check if moisture features are in the expected feature columns
+        if any('moisture' in col for col in self.feature_cols):
+            # Since we don't know actual moisture level at inference time,
+            # we'll use a reasonable default (8% moisture = 0.08)
+            # This can be made configurable later
+            moisture_level = 0.08  # Default assumption for field deployment
+            
+            features['moisture_level'] = moisture_level
+            features['moisture_squared'] = moisture_level ** 2
+            features['moisture_cubed'] = moisture_level ** 3
+            
+            print(f"[DEBUG] Added moisture features with default level: {moisture_level:.2%}")
+        
         return features
-    
+        
     def run_inference(self, grouped_data):
         """Run ONNX inference with complete feature engineering"""
         if self.session is None or not grouped_data:
