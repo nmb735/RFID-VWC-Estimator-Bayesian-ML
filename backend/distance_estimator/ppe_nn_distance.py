@@ -11,10 +11,14 @@
 #       4. Output: trained model + feature normalization stats for MCU deployment.                                                    #
 # =================================================================================================================================== #
 
-import sys
-import os
-# Add the backend directory to the Python path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+# =================================================================================================================================== #
+# --------------------------------------------------------- PATH DIRECTORY ---------------------------------------------------------- #
+import sys                                                                                                                            #
+import os                                                                                                                             #
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))                                                                     #       
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # --------------------------------------------------------- EXTERNAL IMPORTS -------------------------------------------------------- #
@@ -39,8 +43,8 @@ from sklearn.metrics                    import mean_absolute_error # Mean Absolu
 
 # =================================================================================================================================== #
 # ------------------------------------------------------- FEATURE ENGINEERING ------------------------------------------------------- #
-def build_snapshot_features(measurement_df: pd.DataFrame, tag_filter: Optional[str] = None, 
-                            group_by: Optional[List[str]] = None, include_moisture_features: bool = True) -> Tuple[pd.DataFrame, List[str]]:
+def build_snapshot_features(measurement_df: pd.DataFrame, tag_filter: Optional[str] = None, group_by: Optional[List[str]] = None, 
+                            include_moisture_features: bool = True) -> Tuple[pd.DataFrame, List[str]]:
     """
     Build snapshot-level features for the distance estimation NN (Physical Parameter Extraction NN).
 
@@ -105,14 +109,9 @@ def build_snapshot_features(measurement_df: pd.DataFrame, tag_filter: Optional[s
     if group_by is None:
         base_groups = ["distance", "EPC", "filename", "channel"]
         
-        # Add moisture grouping - you have options here:
         if include_moisture_features and 'moist' in df.columns:
-            # Option A: Group by exact moisture values (if you have discrete levels)
+            # Group by moisture levels
             group_by = base_groups + ["moist"]
-            
-            # Option B: Group by moisture bins for more robust training
-            # df['moist_bin'] = pd.cut(df['moist'], bins=5, labels=['very_dry', 'dry', 'medium', 'wet', 'very_wet'])
-            # group_by = base_groups + ["moist_bin"]
         elif 'obstacle' in df.columns:
             group_by = base_groups + ["obstacle"]
         else:
@@ -127,7 +126,7 @@ def build_snapshot_features(measurement_df: pd.DataFrame, tag_filter: Optional[s
         group_dict = dict(zip(group_by, group_keys))
 
         distance = float(group_dict['distance'])
-        channel = group_dict['channel']
+        channel  = group_dict['channel']
         
         # Extract moisture information
         moisture_level = None
@@ -150,11 +149,11 @@ def build_snapshot_features(measurement_df: pd.DataFrame, tag_filter: Optional[s
         if include_moisture_features and moisture_level is not None:
             if isinstance(moisture_level, (int, float)):
                 feature_row['moisture_level'] = float(moisture_level)
-                # Optional: Add polynomial moisture features for non-linear effects
+                # Add polynomial moisture features for non-linear effects
                 feature_row['moisture_squared'] = float(moisture_level ** 2)
                 feature_row['moisture_cubed'] = float(moisture_level ** 3)
             else:
-                # For categorical obstacle values, keep the obstacle for metadata
+                # Keep the obstacle for metadata
                 feature_row['obstacle'] = moisture_level
 
         # One-hot encode frequency channels
@@ -264,7 +263,7 @@ class DistanceDataset(Dataset):
 # ------------------------------------------------------ NEURAL NETWORK MODEL ------------------------------------------------------- #
 class PPE_NN(nn.Module):
     """
-    Physics-aware Neural Network for Distance Estimation.
+    Physics-aware Neural Network for Distance Estimation - Physical Parameter Extraction Neural Network (PPE-NN).
     """
 
     def __init__(self, input_dim: int):
@@ -311,8 +310,8 @@ def standardize_features(X_train: np.ndarray, X_val: np.ndarray, X_test:np.ndarr
     std  = X_train.std(axis=0, keepdims=True) + 1e-8  # Avoid division by zero
 
     X_train_std = (X_train - mean) / std
-    X_val_std   = (X_val - mean) / std
-    X_test_std  = (X_test - mean) / std
+    X_val_std   = (X_val   - mean) / std
+    X_test_std  = (X_test  - mean) / std
 
     return X_train_std, X_val_std, X_test_std, mean, std
 
@@ -438,7 +437,7 @@ def train_distance_net(X: np.ndarray, y: np.ndarray, num_epochs: int = 200, batc
         y_pred = np.exp(y_pred_log) - log_offset
         y_true = np.exp(y_true_log) - log_offset
 
-        mae = float(mean_absolute_error(y_true, y_pred))
+        mae  = float(mean_absolute_error(y_true, y_pred))
         rmse = float(np.sqrt(mean_squared_error(y_true, y_pred)))
 
         print(
@@ -447,8 +446,8 @@ def train_distance_net(X: np.ndarray, y: np.ndarray, num_epochs: int = 200, batc
         return mae, rmse
 
     train_mae, train_rmse = evaluate(train_loader, "Train")
-    val_mae, val_rmse = evaluate(val_loader, "Val")
-    test_mae, test_rmse = evaluate(test_loader, "Test")
+    val_mae, val_rmse     = evaluate(val_loader, "Val")
+    test_mae, test_rmse   = evaluate(test_loader, "Test")
 
     # STEP 9: Return model and scaler stats
     scaler = {
@@ -475,7 +474,7 @@ def train_distance_net(X: np.ndarray, y: np.ndarray, num_epochs: int = 200, batc
 if __name__ == "__main__":
     
     data_dir = "/home/nedal/Desktop/TFG/RFID-VWC-Estimator-Bayesian-ML/data/01-Distance-No-Obstacle-29p2dBm"
-    TAG_ID = "000833b2ddd9014000000000"
+    TAG_ID   = "000833b2ddd9014000000000"
 
     print("Loading measurements...")
     measurements_df = dm.load_measurements(data_dir, False)
