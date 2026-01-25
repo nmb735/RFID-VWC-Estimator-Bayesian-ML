@@ -1603,14 +1603,15 @@ def plot_vwc_estimation_results(results_df, output_dir=None, save_name="vwc_esti
     ax.grid(True, alpha=0.3, color=COLOR_LIGHT_GRAY, linestyle=':')
     
     # Add statistics text box
-    textstr = rf'MAE: {mae:.2f}$\%$\nRMSE: {rmse:.2f}\$\%$'
+    textstr = f'MAE: {mae:.2f}\\%\nRMSE: {rmse:.2f}\\%\nCoverage: {coverage:.1%}\nN: {len(results_df)}'
     props = dict(boxstyle='round', facecolor='white', alpha=0.8)
     ax.text(0.98, 0.02, textstr, transform=ax.transAxes, 
             verticalalignment='bottom', horizontalalignment='right', bbox=props)
     
-    # Set equal aspect and limits
-    max_val = max(vwc_range[1], results_df['estimated_vwc'].max() + 2)
-    ax.set_xlim(0, max_val)
+    # Set limits
+    #max_val = max(vwc_range[1], results_df['estimated_vwc'].max() + 2)
+    max_val = max(vwc_range[1], 20)
+    ax.set_xlim(0, 20)
     ax.set_ylim(0, max_val)
     #ax.set_aspect('equal')
     

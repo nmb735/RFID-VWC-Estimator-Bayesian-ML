@@ -1,124 +1,68 @@
-import numpy as np
-import pandas as pd
-from scipy.stats import multivariate_normal
-from sklearn.linear_model import LinearRegression
-from typing import Dict, Tuple, List, Optional
-import sys
-import os
-import warnings
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-import feature_engineering.data_manager as dm
+# =================================================================================================================================== #
+# ----------------------------------------------------------- DESCRIPTION ----------------------------------------------------------- #
+# This module implements a physics-informed Bayesian approach to generate synthetic RFID data.                                        #
+# It learns prior distributions from real measurements and uses a hierarchical model to sample new data,                              #
+# ensuring physical plausibility (e.g., RSSI decay with distance, VWC effects).                                                       #
+# =================================================================================================================================== #
 
 
-# What the code does conceptually:
-
-# 1. LEARN PRIORS FROM REAL DATA
-# ----------------------------
-# Instead of assuming distributions, we estimate them:
-# - Feature correlations: Σ (covariance matrix)
-# - Path loss parameters: n (exponent), A (intercept)
-# These become our "Bayesian priors"
-
-# 2. HIERARCHICAL MODEL
-# ---------------------
-# Level 1 (Hyperparameters): n ~ N(μ_n, σ_n²), A ~ N(μ_A, σ_A²)
-# Level 2 (Physics): RSSI(d) = A - 10*n*log₁₀(d) + ε
-# Level 3 (Observations): Features ~ MVN(μ, Σ) modified by physics
-
-# 3. SAMPLING PROCESS
-# ------------------
-# For each synthetic sample:
-#   1. Sample distance: d ~ Uniform(d_min, d_max)
-#   2. Sample path loss params: n, A from priors
-#   3. Sample correlated features: X ~ MVN(μ, Σ)
-#   4. Apply physics constraints to RSSI/phase
-#   5. Add measurement noise
+# =================================================================================================================================== #
+# --------------------------------------------------------- PATH DIRECTORY ---------------------------------------------------------- #
+import sys                                                                                                                            #
+import os                                                                                                                             #                                             
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))                                                                     #                              
+# =================================================================================================================================== #
 
 
-# Bayesian Networks (DAG + CPD)
-#-----------------------------------
-# Example structure:
-# Distance → RSSI → Phase
-#     ↓
-# Obstacle → Noise
-
-# Pros: Explicit causal relationships
-# Cons: Need to specify all conditional dependencies manually
-# Similarity: Both learn condutuinal distributions from data
-# Difference: The approach uses physics equations directñy instead of discrete CPDs
-# Advantage: RFID follows continuous physics laws, not discrete states
+# =================================================================================================================================== #
+# --------------------------------------------------------- EXTERNAL IMPORTS -------------------------------------------------------- #
+import warnings                                                             # For warning messages.                                   #
+import numpy                            as np                               # Numerical computations.                                 #
+import pandas                           as pd                               # Data manipulation.                                      #
+import feature_engineering.data_manager as dm                               # Custom data management utility functions.               #  
+from scipy.stats                        import multivariate_normal          # For correlated feature sampling.                        #
+from sklearn.linear_model               import LinearRegression             # For path loss parameter estimation.                     #
+from typing                             import Dict, Tuple, List, Optional  # Data types for type hints.                              #
+# =================================================================================================================================== #
 
 
-# DataSynthesizer (Univariate Sampling)
-#-----------------------------------
-# 1. Fit marginal distributions: P(RSSI), P(Phase), P(Distance)
-# 2. Learn correlations between pairs
-# 3. Sample independently then correlate
-
-# Problem: Ignores physics! Might generate RSSI=-20dBm at d=10m
-# Similarity: Both use statistical distributions
-# Difference: You enforce physics constraints during generation
-# Advantage:Guarantees physically plausible samples
-
-"""
-Summary
-Your approach IS Bayesian because:
-
-✅ You learn prior distributions from data
-✅ You sample from these priors to generate new data
-✅ You incorporate uncertainty through noise models
-It's BETTER than standard Bayesian Networks because:
-
-✅ Uses continuous physics equations, not discrete CPDs
-✅ Preserves feature correlations via multivariate sampling
-✅ Blends statistical learning with domain knowledge
-It's similar to:
-
-Physics-Informed GANs (but simpler, no neural nets)
-Conditional VAEs (but explicit, not learned encoding)
-Hybrid Bayesian-Physics models (exactly what you have!)
-"""
-
+# =================================================================================================================================== #
+# --------------------------------------------------------- EXTERNAL IMPORTS -------------------------------------------------------- #
 class BayesianRFIDDataGenerator:
     """
     Physics-informed Bayesian generator for RFID synthetic data with VWC modeling.
     
-    Hierarchical Bayesian Model:
-    ===========================
+    The class is based on the developed Hierarchical Bayesian Model:
     
-    Priors (learned from real data):
-    --------------------------------
-    - Feature correlations: P(X) ~ MVN(μ_X, Σ_X)
-    - Path loss params: n ~ N(μ_n, σ_n²), A ~ N(μ_A, σ_A²)
-    - VWC attenuation: α_vwc ~ N(μ_α, σ_α²)
+    1) Priors (learned from real data):
+        - Feature correlations : P(X)  ~ MVN(μ_X, Σ_X)
+        - Path loss params     : n     ~ N(μ_n, σ_n²) , A ~ N(μ_A, σ_A²)
+        - VWC attenuation      : α_vwc ~ N(μ_α, σ_α²)
     
-    Generative Process:
-    ------------------
-    1. Sample distance: d ~ Uniform(d_min, d_max)
-    2. Sample VWC: θ ~ Uniform(θ_min, θ_max)
-    3. Sample physics params: n, A, α from priors
-    4. Compute physics models:
-       - RSSI_distance = A - 10*n*log₁₀(d)
-       - RSSI_vwc_attenuation = -α*θ
-       - RSSI_total = RSSI_distance + RSSI_vwc_attenuation + ε
-       - Phase = 2π*d/λ + ε_phase(θ)  [VWC increases phase noise]
-    5. Blend with learned correlations
+    2) Generative Process:
+        1. Sample distance: d ~ Uniform(d_min, d_max)
+        2. Sample VWC: θ ~ Uniform(θ_min, θ_max)
+        3. Sample physics params: n, A, α from priors
+        4. Compute physics models:
+            - RSSI_distance = A - 10*n*log₁₀(d)
+            - RSSI_vwc_attenuation = -α*θ
+            - RSSI_total = RSSI_distance + RSSI_vwc_attenuation + ε
+            - Phase = 2π*d/λ + ε_phase(θ)  [VWC increases phase noise]
+        5. Blend with learned correlations
     """
     
-    def __init__(self, real_data_df: pd.DataFrame, feature_cols: List[str], 
-                 vwc_column: Optional[str] = None):
+    def __init__(self, real_data_df: pd.DataFrame, feature_cols: List[str], vwc_column: Optional[str] = None):
         """
         Initialize the Bayesian RFID data generator.
         
         Parameters:
-            - real_data_df: DataFrame with real measurements (output of build_snapshot_features)
-            - feature_cols: List of feature column names
-            - vwc_column: Name of VWC column in real_data_df (if available, e.g., 'obstacle' 
-                         containing moisture levels like 'dry', 'medium', 'wet')
+            - real_data_df [pd.DataFrame]  : DataFrame with real measurements (output of build_snapshot_features)
+            - feature_cols [List[str]]     : List of feature column names
+            - vwc_column   [Optional[str]] : Name of VWC column in real_data_df (if any)
         """
         self.feature_cols = feature_cols
-        self.real_data = real_data_df
-        self.vwc_column = vwc_column
+        self.real_data    = real_data_df
+        self.vwc_column   = vwc_column
         self.has_vwc_data = vwc_column is not None and vwc_column in real_data_df.columns
         
         # Learn priors from real data
@@ -129,10 +73,10 @@ class BayesianRFIDDataGenerator:
         Learn Bayesian priors from real data.
         
         This estimates:
-        1. Feature mean and covariance (for correlation structure)
-        2. Path loss model parameters (n, A)
-        3. VWC attenuation coefficient (if VWC data available)
-        4. Noise characteristics
+            1. Feature mean and covariance (for correlation structure)
+            2. Path loss model parameters (n, A)
+            3. VWC attenuation coefficient (if VWC data available)
+            4. Noise characteristics
         """
         X_real = self.real_data[self.feature_cols].values
         y_real = self.real_data['distance'].values
@@ -161,26 +105,26 @@ class BayesianRFIDDataGenerator:
         rssi_cols = [c for c in self.feature_cols if 'rssi_mean' in c]
         if rssi_cols:
             rssi_real = X_real[:, [self.feature_cols.index(c) for c in rssi_cols]].mean(axis=1)
-            log_dist = np.log10(y_real + 1e-3)
+            log_dist  = np.log10(y_real + 1e-3)
             
             reg = LinearRegression()
             reg.fit(log_dist.reshape(-1, 1), rssi_real)
             
-            self.path_loss_exponent_mean = -reg.coef_[0] / 10.0
+            self.path_loss_exponent_mean  = -reg.coef_[0] / 10.0
             self.path_loss_intercept_mean = reg.intercept_
-            self.path_loss_exponent_std = 0.5
-            self.path_loss_intercept_std = 3.0
+            self.path_loss_exponent_std   = 0.5
+            self.path_loss_intercept_std  = 3.0
             
             # Estimate RSSI noise from residuals
             rssi_pred = reg.predict(log_dist.reshape(-1, 1))
             self.rssi_noise_std = float(np.std(rssi_real - rssi_pred))
         else:
             # Fallback to free-space values
-            self.path_loss_exponent_mean = 2.0
+            self.path_loss_exponent_mean  = 2.0
             self.path_loss_intercept_mean = -30.0
-            self.path_loss_exponent_std = 0.5
-            self.path_loss_intercept_std = 5.0
-            self.rssi_noise_std = 2.0
+            self.path_loss_exponent_std   = 0.5
+            self.path_loss_intercept_std  = 5.0
+            self.rssi_noise_std           = 2.0
         
         # Prior 3 - VWC attenuation (no nested import)
         if self.has_vwc_data:
@@ -206,13 +150,13 @@ class BayesianRFIDDataGenerator:
                 print(f"Learned VWC attenuation: {self.vwc_attenuation_coeff_mean:.3f} dB per % VWC")
             else:
                 self.vwc_attenuation_coeff_mean = 0.2
-                self.vwc_attenuation_coeff_std = 0.1
+                self.vwc_attenuation_coeff_std  = 0.1
                 if len(vwc_vals) == 0:
                     print("Warning: VWC column exists but has no valid values.")
         else:
             # No VWC data provided
             self.vwc_attenuation_coeff_mean = 0.2
-            self.vwc_attenuation_coeff_std = 0.1
+            self.vwc_attenuation_coeff_std  = 0.1
         
         # Prior 4: Phase noise characteristics
         phase_std_cols = [c for c in self.feature_cols if 'phase_std' in c]
@@ -238,44 +182,31 @@ class BayesianRFIDDataGenerator:
         """
         Generate synthetic RFID snapshots using Bayesian sampling.
 
-        This version explicitly *blends*:
-        - empirical feature correlations (via MVN over real features), and
-        - a simple Friis-based physics model for RSSI + phase.
+        This version explicitly blends:
+            1) empirical feature correlations (via MVN over real features)
+            2) a simple Friis-based physics model for RSSI + phase
 
-        Parameters
-        ----------
-        n_samples : int
-            Number of synthetic snapshots to generate.
-        distance_range : (float, float)
-            (min_distance, max_distance) in meters. Used only if the real
-            dataset does not contain a 'distance' column.
-        vwc_range : (float, float)
-            (min_vwc, max_vwc) in percentage. Used only if VWC data is not
-            present in the real dataset.
-        physics_weight : float
-            Weight for physics model vs learned correlations (0–1).
-            - 0.0 → purely statistical clone (MVN only)
-            - 1.0 → purely physics-driven (with small noise from priors)
-        noise_scale : float
-            Global multiplier for measurement noise.
-        include_vwc_label : bool
-            Whether to include a 'vwc' column in the output.
+        Parameters:
+            - n_samples         [int]                 : Number of synthetic snapshots to generate.
+            - distance_range    [Tuple(float, float)] : (min_distance, max_distance) in meters. Used only if the real dataset does not contain a 'distance' column.
+            - vwc_range         [Tuple(float, float)] : (min_vwc, max_vwc) in percentage. Used only if VWC data is not present in the real dataset.
+            - physics_weight    [float]               : Weight for physics model vs learned correlations (0–1).
+            - noise_scale       [float]               : Global multiplier for measurement noise.
+            - include_vwc_label [bool]                : Whether to include a 'vwc' column in the output.
 
-        Returns
-        -------
-        synthetic_df : pd.DataFrame
-            Synthetic snapshots, same feature schema as the real data.
+        Returns:
+            - synthetic_df [pd.DataFrame] : Synthetic snapshots, same feature schema as the real data.
         """
         synthetic_rows: List[Dict[str, float]] = []
 
-        # --- 1. Wavelength / frequency baseline ---------------------------------
+        # 1. Wavelength / frequency baseline
         if 'wavelength' in self.real_data.columns:
             wavelength = float(self.real_data['wavelength'].mean())
         else:
-            # Fallback: assume 915 MHz (US RFID band)
+            # Fallback
             wavelength = dm.get_lambda(dm.MHz_to_Hz(915.0))
 
-        # --- 2. Empirical distance / VWC distributions --------------------------
+        # 2. Empirical distance / VWC distributions
         real_distance_vals = None
         if 'distance' in self.real_data.columns:
             real_distance_vals = self.real_data['distance'].values.astype(float)
@@ -286,9 +217,7 @@ class BayesianRFIDDataGenerator:
             if len(vals) > 0:
                 real_vwc_vals = vals
 
-        # --- 3. Dataset-level path–loss parameters ------------------------------
-        # We sample ONE (n, A, alpha_vwc) per synthetic dataset to mimic the fact
-        # that, in the real scenario, these are essentially environment constants.
+        # 3. Dataset-level path–loss parameters
         n_eff = float(np.random.normal(
             self.path_loss_exponent_mean,
             max(1e-3, self.path_loss_exponent_std / 2.0)
@@ -302,13 +231,12 @@ class BayesianRFIDDataGenerator:
             max(1e-3, self.vwc_attenuation_coeff_std / 2.0)
         ))
 
-        # Useful max distance for a few heuristics (e.g., RSSI std vs d)
         if real_distance_vals is not None and len(real_distance_vals) > 0:
             max_dist = float(real_distance_vals.max())
         else:
             max_dist = float(distance_range[1])
 
-        # --- 4. Main sampling loop ----------------------------------------------
+        # 4. Main sampling loop
         for _ in range(n_samples):
             # 4.1 Sample distance and VWC
             if real_distance_vals is not None and len(real_distance_vals) > 0:
@@ -319,9 +247,6 @@ class BayesianRFIDDataGenerator:
             if real_vwc_vals is not None and len(real_vwc_vals) > 0:
                 vwc = float(np.random.choice(real_vwc_vals))
             else:
-                # If we truly do not have VWC in the dataset, sample in range but
-                # remember that in the "distance-only" experiments this will never
-                # be used downstream.
                 vwc = float(np.random.uniform(vwc_range[0], vwc_range[1]))
 
             # 4.2 Sample base correlated feature vector from MVN
@@ -336,12 +261,12 @@ class BayesianRFIDDataGenerator:
             features = features_mv.copy()
 
             # 4.3 Compute simple physics models
-            log_dist = np.log10(distance + 1e-3)
+            log_dist      = np.log10(distance + 1e-3)
             rssi_distance = A_eff - 10.0 * n_eff * log_dist          # Friis-like path loss
             rssi_vwc_att  = -alpha_eff * vwc                         # extra attenuation due to VWC
             rssi_phys     = rssi_distance + rssi_vwc_att
 
-            phase_phys = 2.0 * np.pi * distance / wavelength         # deterministic phase
+            phase_phys      = 2.0 * np.pi * distance / wavelength    # deterministic phase
             phase_noise_vwc = self.phase_noise_base * (1.0 + 0.01 * vwc)
 
             # 4.4 Apply physics + MVN blending for core RF features
@@ -350,16 +275,16 @@ class BayesianRFIDDataGenerator:
             for i, col in enumerate(self.feature_cols):
                 val = float(features[i])
 
-                # --- RSSI mean: blend physics & MVN ---------------------------
+                # RSSI mean
                 if 'rssi_mean' in col:
                     rssi_mv = val
                     rssi_phys_noisy = rssi_phys + np.random.normal(0.0, noise_scale * self.rssi_noise_std)
                     blended = physics_weight * rssi_phys_noisy + (1.0 - physics_weight) * rssi_mv
 
-                    # Keep in a plausible RFID range; exact limits are not critical
+                    # Keep in a plausible RFID range
                     features[i] = float(np.clip(blended, -80.0, -20.0))
 
-                # --- Phase mean: blend physics & MVN --------------------------
+                # Phase mean
                 elif 'phase_mean' in col:
                     phase_mv = val
                     phase_phys_noisy = phase_phys + np.random.normal(0.0, noise_scale * phase_noise_vwc)
@@ -371,17 +296,17 @@ class BayesianRFIDDataGenerator:
                     features[i] = float(blended)
                     phase_store[col] = float(blended)
 
-                # --- RSSI std: distance-dependent spread, blended with MVN ----
+                # RSSI std
                 elif 'rssi_std' in col:
                     rssi_std_mv = max(0.0, val)
-                    # Let RSSI std increase mildly with distance
+                    # RSSI std increase with distance
                     base_std = max(0.05, self.rssi_noise_std * (1.0 + 0.3 * (distance / max_dist)))
                     rssi_std_phys = base_std + np.random.exponential(noise_scale * 0.1)
 
                     blended = physics_weight * rssi_std_phys + (1.0 - physics_weight) * rssi_std_mv
                     features[i] = float(np.clip(blended, 0.01, 10.0))
 
-                # --- Phase std: VWC-dependent phase instability ----------------
+                # Phase std: VWC-dependent phase instability
                 elif 'phase_std' in col:
                     phase_std_mv = max(0.0, val)
                     phase_std_phys = self.phase_noise_base * (1.0 + 0.01 * vwc) \
@@ -390,30 +315,26 @@ class BayesianRFIDDataGenerator:
                     blended = physics_weight * phase_std_phys + (1.0 - physics_weight) * phase_std_mv
                     features[i] = float(max(0.0, blended))
 
-                # --- Sine / cosine of phase: handled in second pass -----------
+                # Sine / cosine of phase: handled in second pass
                 elif 'phase_sin' in col or 'phase_cos' in col:
-                    # We'll overwrite these after we know the final phase_means
                     continue
 
-                # --- Everything else: gentle jitter around MVN sample ----------
+                # Else: gentle jitter around MVN sample
                 else:
-                    # Very small relative noise to avoid destroying correlations
-                    scale = noise_scale * 0.02
+                    # Small relative noise to avoid destroying correlations
+                    scale  = noise_scale * 0.02
                     jitter = np.random.normal(0.0, scale * max(1.0, abs(val)))
                     features[i] = float(val + jitter)
 
             # 4.5 Second pass: ensure phase_sin / phase_cos consistent with phase_mean
             for i, col in enumerate(self.feature_cols):
                 if 'phase_sin' in col or 'phase_cos' in col:
-                    # Infer the corresponding phase_mean column name
-                    # e.g., phase_sin_a1 → phase_mean_a1
                     base_col = col
                     base_col = base_col.replace('phase_sin', 'phase_mean')
                     base_col = base_col.replace('phase_cos', 'phase_mean')
 
                     phase_val = phase_store.get(base_col, None)
                     if phase_val is None:
-                        # Fallback: use the MVN-sampled phase (already in features_mv)
                         phase_val = float(features_mv[i])
 
                     if 'phase_sin' in col:
@@ -432,7 +353,7 @@ class BayesianRFIDDataGenerator:
 
         synthetic_df = pd.DataFrame(synthetic_rows)
 
-        # --- 5. Light clipping vs real quantiles (robustness) -------------------
+        # 5. Light clipping vs real quantiles
         print("\\n📊 Pre-cleaning statistics:")
         for col in ['rssi_mean_a1', 'phase_mean_a1', 'rssi_std_a1']:
             if col in synthetic_df.columns:
@@ -449,11 +370,9 @@ class BayesianRFIDDataGenerator:
             if col in synthetic_df.columns:
                 print(f"  {col}: mean={synthetic_df[col].mean():.2f}, std={synthetic_df[col].std():.2f}")
 
-        # --- 6. Final covariance sanity check -----------------------------------
+        # 6. Final covariance sanity check
         syn_cov = np.cov(synthetic_df[self.feature_cols].T)
         
-
-
         min_eigval = float(np.min(np.linalg.eigvalsh(syn_cov)))
 
         if min_eigval < 1e-6:
@@ -469,7 +388,7 @@ class BayesianRFIDDataGenerator:
 
         return synthetic_df
 
-    
+
     def generate_controlled_experiment(self, 
                                       distances: List[float], 
                                       vwc_levels: List[float],
@@ -480,9 +399,9 @@ class BayesianRFIDDataGenerator:
         Useful for validating that NN can separate distance from VWC effects.
         
         Parameters:
-            - distances: List of distances to test (e.g., [0.5, 1.0, 2.0, 4.0])
-            - vwc_levels: List of VWC levels to test (e.g., [5, 15, 25, 35])
-            - samples_per_condition: Number of samples per (distance, VWC) pair
+            - distances             [List(float)] : List of distances to test
+            - vwc_levels            [List(float)] : List of VWC levels to test
+            - samples_per_condition [int]         : Number of samples per (distance, VWC) pair
         
         Returns:
             - DataFrame with systematic variation of distance and VWC
@@ -526,3 +445,4 @@ class BayesianRFIDDataGenerator:
                     synthetic_rows.append(row)
         
         return pd.DataFrame(synthetic_rows)
+# =================================================================================================================================== #

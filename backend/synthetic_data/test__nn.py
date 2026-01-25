@@ -1,32 +1,36 @@
 # =================================================================================================================================== #
 # ----------------------------------------------------------- DESCRIPTION ----------------------------------------------------------- #
-# Comprehensive VWC-aware synthetic data test using ALL available datasets with detailed validation metrics.                        #
-# This loads all your VWC datasets (0%, 4%, 8%, 12%, 16%, 20%) and tests synthetic data generation across all levels.              #
+# Comprehensive VWC-aware synthetic data test using ALL available datasets with detailed validation metrics.                          #
 # =================================================================================================================================== #
 
-import sys
-import os
-# Add the backend directory to the Python path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
-import seaborn as sns
-from sklearn.metrics import mean_squared_error, mean_absolute_error
-import torch
-import traceback
+# =================================================================================================================================== #
+# --------------------------------------------------------- PATH DIRECTORY ---------------------------------------------------------- #
+import sys                                                                                                                            #
+import os                                                                                                                             #                                             
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))                                                                     #                              
+# =================================================================================================================================== #
 
-# Import your modules
-import data_generator as sdg
-import data_validation as sdv
-import feature_engineering.data_manager as dm
-import distance_estimator.ppe_nn_distance as ppe
+
+# =================================================================================================================================== #
+# --------------------------------------------------------- EXTERNAL IMPORTS -------------------------------------------------------- #
+import torch                                                                              # PyTorch deep learning library.            #
+import traceback                                                                          # Error handling and traceback.             #
+import numpy                              as np                                           # Numerical computing library.              #
+import pandas                             as pd                                           # Data manipulation and analysis.           #
+import matplotlib.pyplot                  as plt                                          # Data handling and plotting.               #
+import seaborn                            as sns                                          # Data manipulation and visualization.      #
+import data_generator                     as sdg                                          # Custom synthetic data generator module.   #
+import data_validation                    as sdv                                          # Custom data validation module.            #
+import feature_engineering.data_manager   as dm                                           # Custom data manager module.               #
+import distance_estimator.ppe_nn_distance as ppe                                          # Custom PPE-NN module.                     #
+from sklearn.metrics                      import mean_squared_error, mean_absolute_error  # Validation metrics.                       #   
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # --------------------------------------------------- HELPER FUNCTIONS -------------------------------------------------------------- #
 def make_json_serializable(obj):
-    """Convert objects to JSON-serializable format."""
     if isinstance(obj, dict):
         return {key: make_json_serializable(value) for key, value in obj.items()}
     elif isinstance(obj, list):
@@ -42,14 +46,15 @@ def make_json_serializable(obj):
     elif isinstance(obj, (int, float, str)) or obj is None:
         return obj
     else:
-        # For other types, try to convert to string
         try:
             return str(obj)
         except:
             return str(type(obj))
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
-# --------------------------------------------------- MULTI-VWC DATA LOADING ---------------------------------------------------- #
+# ----------------------------------------------------- MULTI-VWC DATA LOADING ------------------------------------------------------ #
 def load_all_vwc_datasets(base_path: str = "/home/nedal/Desktop/TFG/RFID-VWC-Estimator-Bayesian-ML/data", 
                          tag_filter: str = "000833b2ddd9014000000000") -> pd.DataFrame:
     """Load ALL VWC datasets and combine them with proper VWC labeling."""
@@ -129,6 +134,8 @@ def load_all_vwc_datasets(base_path: str = "/home/nedal/Desktop/TFG/RFID-VWC-Est
     print(f"  Features: {len(feature_cols)}")
     
     return combined_df, feature_cols, dataset_info
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # --------------------------------------------------- VWC-SPECIFIC ANALYSIS FUNCTIONS ----------------------------------------------- #
@@ -430,8 +437,6 @@ def test_vwc_level_specific_performance(real_df: pd.DataFrame, feature_cols: lis
     
     return vwc_results
 
-# Add this function after the existing functions, before the main() function
-
 def comprehensive_parameter_sweep(real_df: pd.DataFrame, feature_cols: list):
     """Comprehensive parameter sweep testing different alpha, sigma, N, and VWC configurations."""
     print(f"\n🔄 COMPREHENSIVE PARAMETER SWEEP")
@@ -681,8 +686,11 @@ def analyze_parameter_interactions(sweep_results: list):
         print(f"  {i+1:2d}. MAE={config['test_mae']:.4f}m | α={config['physics_weight']:.2f} σ={config['noise_scale']:.2f} N={config['n_samples']:.0f} VWC={config['vwc_level']:.2%}")
     
     return interaction_results
+# =================================================================================================================================== #
 
-# Now update the main() function to include the parameter sweep
+
+# =================================================================================================================================== #
+# ----------------------------------------------------------- MAIN FUNCTION --------------------------------------------------------- #
 def main():
     """Main comprehensive test function."""
     print("="*80)
@@ -810,7 +818,9 @@ def main():
         print(f"\n❌ Error during comprehensive analysis: {e}")
         traceback.print_exc()
         return None
+# =================================================================================================================================== #
     
+
 # =================================================================================================================================== #
 # --------------------------------------------------------- SCRIPT EXECUTION -------------------------------------------------------- #
 if __name__ == "__main__":
@@ -823,3 +833,4 @@ if __name__ == "__main__":
         print(f"  - VWC levels tested: {sorted(results['real_data']['vwc_level'].unique())}")
         print(f"  - Synthetic samples generated: {len(results['synthetic_data'])}")
         print(f"  - Overall data quality: {results['validation_report']['quality_summary']['overall_quality']}")
+# =================================================================================================================================== #
