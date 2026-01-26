@@ -1,24 +1,27 @@
 # =================================================================================================================================== #
 # ----------------------------------------------------------- DESCRIPTION ----------------------------------------------------------- #
-# Main function of the Back-End. It receives distance estimates from the Front-End via MQTT and performs Bayesian VWC estimation    #
-# using the trained regression model. Displays comprehensive VWC results with confidence intervals and soil condition assessment.   #
+# Main function of the Back-End. It receives distance estimates from the Front-End via MQTT and performs Bayesian VWC estimation      #
+# using the trained regression model. Displays comprehensive VWC results with confidence intervals and soil condition assessment.     #
 # =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # --------------------------------------------------------- EXTERNAL IMPORTS -------------------------------------------------------- #
-import json                                    # JSON operations.                                                                   #
-import sys                                     # System operations.                                                                 #
-import os                                      # Operating system interactions.                                                     #
-import torch                                   # PyTorch for model loading.                                                         #
-import numpy as np                             # Numerical operations.                                                              #
-from   datetime import datetime                # Date and time handling.                                                            # 
-import paho.mqtt.client as mqtt                # MQTT client for communication.                                                     #
+import json                                    # JSON operations.                                                                     #
+import sys                                     # System operations.                                                                   #
+import os                                      # Operating system interactions.                                                       #
+import torch                                   # PyTorch for model loading.                                                           #
+import numpy as np                             # Numerical operations.                                                                #
+import pandas as pd                            # Data manipulation and analysis.                                                      #
+from   datetime import datetime                # Date and time handling.                                                              # 
+import paho.mqtt.client as mqtt                # MQTT client for communication.                                                       #
 # =================================================================================================================================== #
 
-# Add backend directory to Python path for imports
+
+# =================================================================================================================================== #
+# ---------------------------------------------------------- CUSTOM IMPORTS --------------------------------------------------------- #
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'backend'))
 
-# Import VWC estimation modules
 try:
     from backend.vwc_estimator import regression2_2 as r2
     VWC_AVAILABLE = True
@@ -26,12 +29,14 @@ try:
 except ImportError as e:
     print(f"⚠️ VWC estimation unavailable: {e}")
     VWC_AVAILABLE = False
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # ---------------------------------------------------------- CONFIGURATION ---------------------------------------------------------- #
 BACKEND_MQTT_BROKER = "localhost"                    # Back-End IP address (MQTT broker)                                              #
 BACKEND_MQTT_PORT   = 1883                           # MQTT port for Back-End                                                         #
-FRONTEND_TOPIC      = "rfid/distance_estimation"     # ✓ FIXED: Match frontend's BACKEND_TOPIC                                        #
+FRONTEND_TOPIC      = "rfid/distance_estimation"     # Match frontend's BACKEND_TOPIC                                                 #
 
 # VWC Model Configuration
 VWC_MODEL_PATH = "/home/nedal/Desktop/TFG/RFID-VWC-Estimator-Bayesian-ML/notebooks/artifacts/reg2_complete_model.pt"
@@ -42,6 +47,7 @@ VWC_MODEL_FALLBACKS = [
 ]
 # =================================================================================================================================== #
 
+
 # =================================================================================================================================== #
 # ----------------------------------------------------------- VWC ESTIMATOR CLASS --------------------------------------------------- #
 class VWCEstimator:
@@ -50,7 +56,12 @@ class VWCEstimator:
     """
     
     def __init__(self, model_path: str):
-        """Initialize VWC estimator with trained model"""
+        """
+        Initialize VWC estimator with trained model.
+        
+        Parameters:
+            - model_path [str]: Path to the trained VWC model file    
+        """
         self.guide = None
         self.mapping = None
         self.model_loaded = False
@@ -58,7 +69,12 @@ class VWCEstimator:
         self.load_model()
     
     def load_model(self):
-        """Load the trained VWC model"""
+        """
+        Load the trained VWC model.
+        
+        Returns:
+            bool: True if model loaded successfully, False otherwise
+        """
         if not VWC_AVAILABLE:
             print("❌ VWC estimation modules not available")
             return False
@@ -95,40 +111,37 @@ class VWCEstimator:
         Estimate VWC from RFID measurements using the provided distance
         
         Parameters:
-            grouped_data: List of grouped measurements from frontend
-            distance_m: Distance estimate from frontend (meters)
-            ns: Number of posterior samples for uncertainty quantification
+            - grouped_data [list]  : List of grouped measurements from frontend
+            - distance_m   [float] : Distance estimate from frontend (meters)
+            - ns           [int]   : Number of posterior samples for uncertainty quantification
             
         Returns:
-            dict: VWC estimation results
+            - dict: VWC estimation results
         """
         if not self.model_loaded:
             return {"error": "VWC model not loaded"}
         
         try:
-            # Convert grouped data to DataFrame format expected by regression2_2
+            # Convert grouped data to DataFrame
             measurements = []
             
             for group in grouped_data:
-                # Create measurement record compatible with regression2_2
                 measurement = {
                     'rssi': group['rssi_mean'],
                     'power_dbm': group.get('tx_power', 29.0),
                     'antenna': group['antenna'],
                     'frequencyMHz': group['channel'],
-                    'distance': distance_m,  # Use frontend's distance estimate
-                    'lambda': 3e8 / (group['channel'] * 1e6),  # Calculate wavelength
-                    'EPC': '000833b2ddd9014000000000',  # Default tag ID
-                    'sigma_obs_emp': 0.5,  # Default observation uncertainty
-                    'vwc': 0.0  # Placeholder - will be estimated
+                    'distance': distance_m,
+                    'lambda': 3e8 / (group['channel'] * 1e6),
+                    'EPC': '000833b2ddd9014000000000',
+                    'sigma_obs_emp': 0.5,
+                    'vwc': 0.0  # Placeholder; not used in estimation
                 }
                 measurements.append(measurement)
             
             if not measurements:
                 return {"error": "No valid measurements to process"}
             
-            # Convert to pandas DataFrame
-            import pandas as pd
             df_measurements = pd.DataFrame(measurements)
             
             print(f"🔬 Estimating VWC from {len(df_measurements)} measurements at {distance_m:.3f}m")
@@ -143,7 +156,7 @@ class VWCEstimator:
                 tie_rx_to_tx=True,
                 learn_rssi_offset=True,
                 force_monostatic=True,
-                keep_only_ant=2  # Use antenna 2 as in training
+                keep_only_ant=2
             )
             
             return {
@@ -164,6 +177,7 @@ class VWCEstimator:
             traceback.print_exc()
             return {"error": str(e)}
 
+
 # =================================================================================================================================== #
 # --------------------------------------------------------- BACKEND CLASS ----------------------------------------------------------- #
 class RFIDBackend:
@@ -172,7 +186,14 @@ class RFIDBackend:
     """
     
     def __init__(self, broker: str, port: int, vwc_model_path: str = None):
-        """Initialize backend with VWC estimation capability"""
+        """
+        Initialize backend with VWC estimation capability.
+        
+        Parameters:
+            - broker         [str]: MQTT broker address
+            - port           [int]: MQTT broker port
+            - vwc_model_path [str]: Path to trained VWC model file
+        """
         self.broker = broker
         self.port = port
         self.client = None
@@ -189,7 +210,16 @@ class RFIDBackend:
                 print("⚠️  VWC estimation disabled: no model path provided")
     
     def on_connect(self, client, userdata, flags, reason_code, properties=None):
-        """Callback when connected to MQTT broker"""
+        """
+        Callback when connected to MQTT broker.
+        
+        Parameters:
+            - client       : MQTT client instance
+            - userdata     : User data (not used)
+            - flags        : Connection flags
+            - reason_code  : Connection result code
+            - properties   : MQTT v5 properties (not used)
+        """
         print(f"[Backend] Connected to MQTT broker: {reason_code}")
         client.subscribe(FRONTEND_TOPIC)
         print(f"[Backend] ✓ Subscribed to topic: {FRONTEND_TOPIC}")
@@ -202,7 +232,14 @@ class RFIDBackend:
         print(f"[Backend] Waiting for data from frontend...\n")
     
     def on_message(self, client, userdata, msg):
-        """Process incoming frontend data and perform VWC estimation"""
+        """
+        Process incoming frontend data and perform VWC estimation.
+        
+        Parameters:
+            - client   : MQTT client instance
+            - userdata : User data (not used)
+            - msg      : Incoming MQTT message
+        """
         try:
             # Parse incoming message from frontend
             data = json.loads(msg.payload.decode())
@@ -228,16 +265,15 @@ class RFIDBackend:
                 print(f"  Distance: {distance_cm:.1f} cm ({distance_m:.3f} m)")
                 print(f"  Frontend inference time: {inference_time:.2f} ms")
                 
-                # ========== VWC ESTIMATION (MAIN FUNCTION) ==========
                 if self.vwc_estimator and self.vwc_estimator.model_loaded:
                     print(f"\n🌱 VWC ESTIMATION:")
                     
-                    # Perform VWC estimation using frontend's distance
+                    # Perform VWC estimation
                     vwc_start_time = datetime.now()
                     vwc_result = self.vwc_estimator.estimate_vwc_from_rfid_data(
                         grouped_data, 
                         distance_m,
-                        ns=1500  # Balance between accuracy and speed
+                        ns=1500
                     )
                     vwc_estimation_time = (datetime.now() - vwc_start_time).total_seconds() * 1000
                     
@@ -291,7 +327,6 @@ class RFIDBackend:
             else:
                 print("\n⚠️  No distance data received from frontend - cannot estimate VWC")
             
-            # ========== INPUT DATA SUMMARY ==========
             print(f"\n📊 Input Data Summary:")
             print(f"  Tag ID:              {metadata.get('tag_id', 'N/A')}")
             print(f"  Total Measurements:  {metadata.get('total_measurements', 0)}")
@@ -314,7 +349,9 @@ class RFIDBackend:
             traceback.print_exc()
     
     def run(self):
-        """Start the backend VWC estimation service"""
+        """
+        Start the backend VWC estimation service
+        """
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         self.client.on_connect = self.on_connect
         self.client.on_message = self.on_message
@@ -352,6 +389,7 @@ class RFIDBackend:
             print("\n[Backend] Disconnecting...")
             self.client.disconnect()
             print("[Backend] VWC service stopped cleanly.")
+
 
 # =================================================================================================================================== #
 # ---------------------------------------------------------- MAIN FUNCTION ---------------------------------------------------------- #

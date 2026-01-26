@@ -1,34 +1,40 @@
 # =================================================================================================================================== #
 # ----------------------------------------------------------- DESCRIPTION ----------------------------------------------------------- #
-# Test file for training and validating the moisture-aware distance estimation model.                                                #
-# This script loads multi-moisture datasets, trains the PPE_NN model, and evaluates performance across different moisture levels.   #
+# Test file for training and validating the moisture-aware distance estimation model.                                                 #
+# This script loads multi-moisture datasets, trains the PPE_NN model, and evaluates performance across different moisture levels.     #
 # =================================================================================================================================== #
 
-import sys
-import os
-# Add the backend directory to the Python path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-
-import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
-import seaborn as sns
-from sklearn.metrics import mean_squared_error, mean_absolute_error
-import torch
-
-# Import your modules
-import feature_engineering.data_manager as dm
-from ppe_nn_distance import build_snapshot_features, train_distance_net, PPE_NN
 
 # =================================================================================================================================== #
+# --------------------------------------------------------- PATH DIRECTORY ---------------------------------------------------------- #
+import sys                                                                                                                            #
+import os                                                                                                                             #                                             
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))                                                                     #                              
+# =================================================================================================================================== #
+
+
+# =================================================================================================================================== #
+# --------------------------------------------------------- EXTERNAL IMPORTS -------------------------------------------------------- #
+import torch                                                                     # For building and training neural networks.         #
+import numpy                            as np                                    # For numerical computations and tensor operations.  #
+import pandas                           as pd                                    # For data manipulation.                             #
+import matplotlib.pyplot                as plt                                   # For plotting results.                              #
+import seaborn                          as sns                                   # For data visualization.                            #
+import feature_engineering.data_manager as dm                                    # Custom data loading module.                        #
+from sklearn.metrics import mean_squared_error, mean_absolute_error              # Metrics for model evaluation.                      #
+from ppe_nn_distance import build_snapshot_features, train_distance_net, PPE_NN  # Custom PPE_NN model and training functions.        #
+# =================================================================================================================================== #
+
+
+# ==================================================================================================================================== #
 # --------------------------------------------------- VWC COLUMN ADDITION FUNCTION --------------------------------------------------- #
 def add_vwc_column(df: pd.DataFrame, dataset_name: str) -> pd.DataFrame:
     """
     Add VWC (Volumetric Water Content) column based on dataset name.
     
     Parameters:
-        - df [pd.DataFrame]: Input dataframe
-        - dataset_name [str]: Name of the dataset to determine VWC level
+        - df           [pd.DataFrame] : Input dataframe
+        - dataset_name [str]          : Name of the dataset to determine VWC level
     
     Returns:
         - pd.DataFrame: DataFrame with added 'moist' column
@@ -53,6 +59,8 @@ def add_vwc_column(df: pd.DataFrame, dataset_name: str) -> pd.DataFrame:
         df['moist'] = 0.0
     
     return df
+# ==================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # --------------------------------------------------------- DATA LOADING ------------------------------------------------------------ #
@@ -98,6 +106,8 @@ def load_multi_moisture_data(base_path: str = "../data") -> pd.DataFrame:
     print(f"Moisture levels: {sorted(combined_df['moist'].unique())}")
     
     return combined_df
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # -------------------------------------------------------- DATA PREPROCESSING ------------------------------------------------------- #
@@ -106,8 +116,8 @@ def preprocess_data(raw_df: pd.DataFrame, tag_id: str = "000833b2ddd901400000000
     Preprocess the raw data: filter power, far-field, and tag.
     
     Parameters:
-        - raw_df [pd.DataFrame]: Raw combined dataset
-        - tag_id [str]: Target tag ID to filter
+        - raw_df [pd.DataFrame] : Raw combined dataset
+        - tag_id [str]          : Target tag ID to filter
         
     Returns:
         - pd.DataFrame: Preprocessed dataset
@@ -119,8 +129,8 @@ def preprocess_data(raw_df: pd.DataFrame, tag_id: str = "000833b2ddd901400000000
     print(f"After power filtering (29 dBm): {len(df)} measurements")
     
     # Far-field filtering
-    f_center = ((865.7 + 867.5)/2) * 1000000  # Center frequency [Hz]
-    c = 3e8  # Speed of light [m/s]
+    f_center   = ((865.7 + 867.5)/2) * 1000000  # Center frequency [Hz]
+    c          = 3e8                            # Speed of light [m/s]
     wavelength = c / f_center
     far_field_threshold = 2 * wavelength
     
@@ -137,6 +147,8 @@ def preprocess_data(raw_df: pd.DataFrame, tag_id: str = "000833b2ddd901400000000
     print(moisture_dist)
     
     return df
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # --------------------------------------------------------- MODEL EVALUATION -------------------------------------------------------- #
@@ -145,10 +157,10 @@ def evaluate_model_by_moisture(model, scaler, features_df, feature_cols):
     Evaluate model performance across different moisture levels.
     
     Parameters:
-        - model: Trained PPE_NN model
-        - scaler: Feature scaler dictionary
-        - features_df: Features dataframe
-        - feature_cols: List of feature column names
+        - model        [Torch.Model]  : Trained PPE_NN model
+        - scaler       [Torch.Scaler] : Feature scaler dictionary
+        - features_df  [pd.Dataframe] : Features dataframe
+        - feature_cols [list]         : List of feature column names
     """
     print("\n" + "="*80)
     print("MODEL EVALUATION BY MOISTURE LEVEL")
@@ -184,12 +196,12 @@ def evaluate_model_by_moisture(model, scaler, features_df, feature_cols):
         
         # Predict
         with torch.no_grad():
-            X_tensor = torch.from_numpy(X_std.astype(np.float32)).to(device)
+            X_tensor   = torch.from_numpy(X_std.astype(np.float32)).to(device)
             y_pred_log = model(X_tensor).cpu().numpy().squeeze()
-            y_pred = np.exp(y_pred_log) - scaler['log_offset']
+            y_pred     = np.exp(y_pred_log) - scaler['log_offset']
         
         # Calculate metrics
-        mae = mean_absolute_error(y_true, y_pred)
+        mae  = mean_absolute_error(y_true, y_pred)
         rmse = np.sqrt(mean_squared_error(y_true, y_pred))
         
         # Calculate percentage errors
@@ -219,6 +231,8 @@ def evaluate_model_by_moisture(model, scaler, features_df, feature_cols):
     print(results_df.to_string(index=False, float_format='%.4f'))
     
     return results_df
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # ----------------------------------------------------------- MAIN FUNCTION --------------------------------------------------------- #
@@ -235,14 +249,14 @@ def main():
     BASE_DATA_PATH = "/home/nedal/Desktop/TFG/RFID-VWC-Estimator-Bayesian-ML/data"  # Adjust this path as needed
     
     try:
-        # Step 1: Load and preprocess data
+        # STEP 1: Load and preprocess data
         raw_df = load_multi_moisture_data(BASE_DATA_PATH)
         processed_df = preprocess_data(raw_df, TAG_ID)
         
         if len(processed_df) == 0:
             raise ValueError("No data remaining after preprocessing")
         
-        # Step 2: Build features
+        # STEP 2: Build features
         print("\nBuilding snapshot features...")
         features_df, feature_cols = build_snapshot_features(
             processed_df, 
@@ -257,25 +271,25 @@ def main():
         if moisture_features:
             print(f"Moisture features: {moisture_features}")
         
-        # Step 3: Prepare training data
+        # STEP 3: Prepare training data
         X = features_df[feature_cols].values
         y = features_df['distance'].values
         
         print(f"\nTraining data shape: X={X.shape}, y={y.shape}")
         print(f"Distance range: {y.min():.2f}m - {y.max():.2f}m")
         
-        # Step 4: Train model
+        # STEP 4: Train model
         print("\nTraining moisture-aware distance estimation model...")
         print("This may take a few minutes...")
         
         model, scaler, metrics = train_distance_net(
             X, y, 
-            num_epochs=10000,  # Reduced for faster testing
+            num_epochs=10000,
             batch_size=64, 
             lr=1e-3, 
             weight_decay=1e-4,
             val_size=0.2, 
-            test_size=0.15,  # Slightly larger test set
+            test_size=0.15,
             log_offset=1e-3
         )
         
@@ -283,10 +297,10 @@ def main():
         for metric, value in metrics.items():
             print(f"  {metric}: {value:.4f}")
         
-        # Step 5: Detailed evaluation by moisture level
+        # STEP 5: Detailed evaluation by moisture level
         results_df = evaluate_model_by_moisture(model, scaler, features_df, feature_cols)
         
-        # Step 6: Save model and results
+        # STEP 6: Save model and results
         save_path = "moisture_distance_model.pt"
         torch.save({
             "state_dict": model.state_dict(),
@@ -299,7 +313,7 @@ def main():
         
         print(f"\nModel saved to: {save_path}")
         
-        # Step 7: Create summary plot (if matplotlib available)
+        # STEP 7: Create summary plot (if matplotlib available)
         try:
             plt.figure(figsize=(12, 8))
             
@@ -366,8 +380,11 @@ def main():
         import traceback
         traceback.print_exc()
         return None
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # --------------------------------------------------------- SCRIPT EXECUTION -------------------------------------------------------- #
 if __name__ == "__main__":
     main()
+# =================================================================================================================================== #

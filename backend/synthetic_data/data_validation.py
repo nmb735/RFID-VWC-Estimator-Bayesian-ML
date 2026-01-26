@@ -1,22 +1,34 @@
-import numpy as np
-import pandas as pd
-from scipy import stats
-from scipy.spatial.distance import cdist
-from sklearn.decomposition import PCA
-from typing import Dict, Tuple, Optional
-import warnings
+# =================================================================================================================================== #
+# ----------------------------------------------------------- DESCRIPTION ----------------------------------------------------------- #
+# This module provides functionality to validate synthetic RFID data quality by comparing it                                          #
+# to real data using various statistical tests and information criteria.                                                              #                      
+# =================================================================================================================================== #
 
+
+# =================================================================================================================================== #
+# --------------------------------------------------------- EXTERNAL IMPORTS -------------------------------------------------------- #
+import warnings                                           # For warning messages.                                                     #
+import numpy                as np                         # For numerical computations and array manipulations.                       #
+import pandas               as pd                         # For data manipulation and analysis.                                       #
+from scipy                  import stats                  # For statistical tests and distributions.                                  #
+from typing                 import Dict, Tuple, Optional  # Type hints for better code clarity.                                       #
+from scipy.spatial.distance import cdist                  # For computing pairwise distances efficiently.                             #
+from sklearn.decomposition  import PCA                    # For dimensionality reduction if needed.                                   #
+# =================================================================================================================================== #
+
+
+# =================================================================================================================================== #
+# --------------------------------------------------------- DATA VALIDATION --------------------------------------------------------- #
 class SyntheticDataValidator:
     """
     Validate quality of synthetic RFID data using statistical tests and information criteria.
     
     Metrics:
-    --------
-    - BIC-like score: Measures how well synthetic data fits real data distribution
-    - KS test: Tests if marginal distributions match (per feature)
-    - MMD: Non-parametric test for distributional similarity
-    - Wasserstein: Earth mover's distance (per feature)
-    - Correlation error: Preserves feature relationships
+        - BIC-like score    : Measures how well synthetic data fits real data distribution
+        - KS test           : Tests if marginal distributions match (per feature)
+        - MMD               : Non-parametric test for distributional similarity
+        - Wasserstein       : Earth mover's distance (per feature)
+        - Correlation error : Preserves feature relationships
     """
     
     def __init__(self, real_data: pd.DataFrame, synthetic_data: pd.DataFrame, feature_cols: list):
@@ -24,13 +36,13 @@ class SyntheticDataValidator:
         Initialize validator.
         
         Parameters:
-            - real_data: Real data DataFrame
-            - synthetic_data: Synthetic data DataFrame
-            - feature_cols: List of feature column names to validate
+            - real_data      [pd.DataFrame] : Real data DataFrame
+            - synthetic_data [pd.DataFrame] : Synthetic data DataFrame
+            - feature_cols   [list]         : List of feature column names to validate
         """
-        self.real_data = real_data[feature_cols].copy()
+        self.real_data      = real_data[feature_cols].copy()
         self.synthetic_data = synthetic_data[feature_cols].copy()
-        self.feature_cols = feature_cols
+        self.feature_cols   = feature_cols
         
         # Check for NaNs or Infs
         if self.real_data.isnull().any().any():
@@ -41,35 +53,33 @@ class SyntheticDataValidator:
             warnings.warn("Synthetic data contains NaN values. These will be dropped.")
             self.synthetic_data = self.synthetic_data.dropna()
 
-        var_real = self.real_data.var()
-        keep_mask = var_real > 1e-9   # threshold
+        var_real  = self.real_data.var()
+        keep_mask = var_real > 1e-9   # hardcoded threshold
 
         if not keep_mask.all():
             dropped = list(var_real.index[~keep_mask])
             warnings.warn(f"Dropping near-constant features from validation: {dropped}")
 
-        self.real_data = self.real_data.loc[:, keep_mask]
+        self.real_data      = self.real_data.loc[:, keep_mask]
         self.synthetic_data = self.synthetic_data.loc[:, keep_mask]
-        self.feature_cols = list(self.real_data.columns)
+        self.feature_cols   = list(self.real_data.columns)
     
     def compute_bic_score(self) -> float:
         """
         Compute penalized log-likelihood score comparing distributions.
         
-        This measures how well synthetic data fits the real data distribution,
-        with a penalty for model complexity.
-        
+        Measures how well synthetic data fits the real data distribution, with a penalty for model complexity.
         Lower is better (synthetic matches real).
         
         Returns:
-            - BIC-like score (lower = better match)
+            - BIC-like score
         """
-        n_syn = len(self.synthetic_data)
+        n_syn      = len(self.synthetic_data)
         n_features = len(self.feature_cols)
         
         # Fit multivariate Gaussian to real data
         real_mean = self.real_data.mean().values
-        real_cov = np.cov(self.real_data.T)
+        real_cov  = np.cov(self.real_data.T)
 
         # Strong regularization
         real_cov += np.eye(n_features) * 1e-4
@@ -80,9 +90,9 @@ class SyntheticDataValidator:
         except np.linalg.LinAlgError:
             warnings.warn("Covariance is not positive definite. Using eigenvalue clipping.")
             eigvals, eigvecs = np.linalg.eigh(real_cov)
-            min_eigval = 1e-3
-            eigvals = np.maximum(eigvals, min_eigval)
-            real_cov = eigvecs @ np.diag(eigvals) @ eigvecs.T
+            min_eigval       = 1e-3
+            eigvals          = np.maximum(eigvals, min_eigval)
+            real_cov         = eigvecs @ np.diag(eigvals) @ eigvecs.T
         
         # Compute log-likelihood with fallback
         from scipy.stats import multivariate_normal
@@ -105,7 +115,7 @@ class SyntheticDataValidator:
         
         # BIC-like penalty: penalize based on synthetic sample size
         # k = number of parameters in multivariate Gaussian
-        k = n_features + n_features * (n_features + 1) / 2
+        k   = n_features + n_features * (n_features + 1) / 2
         bic = -2 * log_likelihood + k * np.log(n_syn)
         
         return float(bic)
@@ -136,32 +146,30 @@ class SyntheticDataValidator:
         Uses RBF (Gaussian) kernel to compare distributions in feature space.
         
         Parameters:
-            - kernel_bandwidth: Bandwidth for RBF kernel (if None, uses median heuristic)
+            - kernel_bandwidth [Optional[float]] : Bandwidth for RBF kernel (if None, uses median heuristic)
         
         Returns:
             - MMD value (0 = identical distributions, higher = more different)
         """
         X_real = self.real_data.values
-        X_syn = self.synthetic_data.values
+        X_syn  = self.synthetic_data.values
         
         # Median heuristic for bandwidth selection
         if kernel_bandwidth is None:
             # Compute pairwise distances and use median
             sample_real = X_real[np.random.choice(len(X_real), min(100, len(X_real)), replace=False)]
-            sample_syn = X_syn[np.random.choice(len(X_syn), min(100, len(X_syn)), replace=False)]
+            sample_syn  = X_syn[np.random.choice(len(X_syn), min(100, len(X_syn)), replace=False)]
             pairwise_dists = cdist(sample_real, sample_syn, metric='euclidean')
             kernel_bandwidth = float(np.median(pairwise_dists))
             if kernel_bandwidth == 0:
                 kernel_bandwidth = 1.0  # Fallback
         
         def rbf_kernel(X, Y, bandwidth):
-            """RBF kernel: k(x,y) = exp(-||x-y||^2 / (2*bandwidth^2))"""
-            # More efficient computation
             dists = cdist(X, Y, metric='sqeuclidean')
             return np.exp(-dists / (2 * bandwidth**2))
         
         n_real = len(X_real)
-        n_syn = len(X_syn)
+        n_syn  = len(X_syn)
         
         K_rr = rbf_kernel(X_real, X_real, kernel_bandwidth)
         K_ss = rbf_kernel(X_syn, X_syn, kernel_bandwidth)
@@ -179,13 +187,12 @@ class SyntheticDataValidator:
     
     def wasserstein_distance(self) -> Dict[str, float]:
         """
-        Compute 1D Wasserstein distance (Earth Mover's Distance) for each feature.
+        Compute 1D Wasserstein distance for each feature.
         
         Measures the minimum cost to transform one distribution into another.
         
         Returns:
-            - Dictionary: {feature_name: wasserstein_distance}
-              Lower = better (0 = identical distributions)
+            - Dictionary: {feature_name: wasserstein_distance}. Lower = better (0 = identical distributions)
         """
         wasserstein_results = {}
         for col in self.feature_cols:
@@ -225,25 +232,25 @@ class SyntheticDataValidator:
         
         for col in self.feature_cols:
             real_vals = self.real_data[col].values
-            syn_vals = self.synthetic_data[col].values
+            syn_vals  = self.synthetic_data[col].values
             
             # Create bins based on real data range
             bins = np.linspace(real_vals.min(), real_vals.max(), n_bins + 1)
             
             # Compute histograms
             real_counts, _ = np.histogram(real_vals, bins=bins)
-            syn_counts, _ = np.histogram(syn_vals, bins=bins)
+            syn_counts, _  = np.histogram(syn_vals, bins=bins)
             
             # Avoid division by zero
             real_counts = real_counts + 1
-            syn_counts = syn_counts + 1
+            syn_counts  = syn_counts + 1
             
             # Normalize to same scale
             syn_counts_normalized = syn_counts * (real_counts.sum() / syn_counts.sum())
             
             # Chi-squared test
             chi2_stat = np.sum((real_counts - syn_counts_normalized)**2 / syn_counts_normalized)
-            p_value = 1 - stats.chi2.cdf(chi2_stat, df=n_bins - 1)
+            p_value   = 1 - stats.chi2.cdf(chi2_stat, df=n_bins - 1)
             
             chi2_results[col] = (float(chi2_stat), float(p_value))
         
@@ -260,7 +267,7 @@ class SyntheticDataValidator:
         
         for col in self.feature_cols:
             real_mean = self.real_data[col].mean()
-            syn_mean = self.synthetic_data[col].mean()
+            syn_mean  = self.synthetic_data[col].mean()
             
             if abs(real_mean) > 1e-6:
                 mape = abs(real_mean - syn_mean) / abs(real_mean) * 100
@@ -367,3 +374,4 @@ class SyntheticDataValidator:
         
         print(f"\n🎯 OVERALL QUALITY: {report['quality_summary']['overall_quality']}")
         print("="*70 + "\n")
+# =================================================================================================================================== #

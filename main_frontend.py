@@ -32,7 +32,7 @@ CYCLE_DELAY          = 20                            # Delay between measurement
 FRONTEND_MODEL_PATH  = "distance_net.onnx"                                                                                            #
 METADATA_PATH        = "distance_net_metadata.json"                                                                                   #
 SPEED_OF_LIGHT       = 299792458                     # [m/s]                                                                          #
-TARGET_TAG_ID        = "000833b2ddd9014000000000"  
+TARGET_TAG_ID        = "000833b2ddd9014000000000"                                                                                     #
 # =================================================================================================================================== #
 
 
@@ -155,12 +155,28 @@ class FrontendDataCollector:
             self.session = None
     
     def on_frontend_connect(self, client, userdata, flags, reason_code, properties=None):
-        """Callback when connected to frontend MQTT broker"""
+        """
+        Callback when connected to frontend MQTT broker. Subscribe to RFID data topic.
+        
+        Parameters:
+            - client [paho.mqtt.client.Client]: MQTT client instance
+            - userdata: User data (not used)
+            - flags: Connection flags (not used)
+            - reason_code: Connection result code
+            - properties: MQTT v5 properties (not used)
+        """
         print(f"[Frontend] Connected to frontend broker: {reason_code}")
         client.subscribe("rfid/tde")
         
     def on_frontend_message(self, client, userdata, msg):
-        """Callback when receiving RFID data from reader"""
+        """
+        Callback when receiving RFID data from reader.
+        
+        Parameters:
+            - client [paho.mqtt.client.Client]: MQTT client instance
+            - userdata: User data (not used)
+            - msg [paho.mqtt.client.MQTTMessage]: Received MQTT message
+        """
         try:
             data = json.loads(msg.payload.decode())
             
@@ -186,11 +202,25 @@ class FrontendDataCollector:
             print(f"[Frontend] Error parsing message: {e}")
     
     def on_backend_connect(self, client, userdata, flags, reason_code, properties=None):
-        """Callback when connected to backend MQTT broker"""
+        """
+        Callback when connected to backend MQTT broker.
+        
+        Parameters:
+            - client [paho.mqtt.client.Client]: MQTT client instance
+            - userdata: User data (not used)
+            - flags: Connection flags (not used)
+            - reason_code: Connection result code
+            - properties: MQTT v5 properties (not used)
+        """
         print(f"[Frontend] Connected to backend broker: {reason_code}")
     
     def group_measurements(self):
-        """Group measurements by antenna and channel"""
+        """
+        Group measurements by antenna and channel.
+        
+        Returns:
+            - grouped_data [list]: List of grouped measurement dictionaries
+        """
         if not self.measurements:
             return []
         
@@ -225,7 +255,8 @@ class FrontendDataCollector:
         """
         Build feature vector matching ppe_nn_distance.py feature engineering.
         
-        Must match build_snapshot_features() in ppe_nn_distance.py lines 49-169
+        Parameters:
+            - grouped_data [list]: List of grouped measurement dictionaries.
         """
         if not grouped_data:
             return None
@@ -252,25 +283,25 @@ class FrontendDataCollector:
         for ant in [1, 2]:
             if ant not in antenna_data:
                 # Missing antenna - fill with zeros
-                features[f'rssi_mean_a{ant}'] = 0.0
-                features[f'rssi_std_a{ant}'] = 0.0
+                features[f'rssi_mean_a{ant}']  = 0.0
+                features[f'rssi_std_a{ant}']   = 0.0
                 features[f'phase_mean_a{ant}'] = 0.0
-                features[f'phase_std_a{ant}'] = 0.0
-                features[f'phase_sin_a{ant}'] = 0.0
-                features[f'phase_cos_a{ant}'] = 0.0
-                features[f'tx_power_a{ant}'] = 0.0
+                features[f'phase_std_a{ant}']  = 0.0
+                features[f'phase_sin_a{ant}']  = 0.0
+                features[f'phase_cos_a{ant}']  = 0.0
+                features[f'tx_power_a{ant}']   = 0.0
             else:
                 group = antenna_data[ant]
                 
                 # RSSI features
                 features[f'rssi_mean_a{ant}'] = group['rssi_mean']
-                features[f'rssi_std_a{ant}'] = group['rssi_std']
+                features[f'rssi_std_a{ant}']  = group['rssi_std']
                 
                 # Phase features (convert to radians for sin/cos)
                 phase_mean_deg = group['phase_mean']
-                phase_std_deg = group['phase_std']
+                phase_std_deg  = group['phase_std']
                 phase_mean_rad = np.deg2rad(phase_mean_deg)
-                phase_std_rad = np.deg2rad(phase_std_deg)
+                phase_std_rad  = np.deg2rad(phase_std_deg)
                 features[f'phase_mean_a{ant}'] = phase_mean_rad
                 features[f'phase_std_a{ant}']  = phase_std_rad
                 features[f'phase_sin_a{ant}']  = float(np.sin(phase_mean_rad))
@@ -291,13 +322,8 @@ class FrontendDataCollector:
             features['rssi_avg']   = 0.0
             features['phase_avg']  = 0.0
         
-        # 🆕 ADD MOISTURE FEATURES (if model expects them)
-        # Check if moisture features are in the expected feature columns
         if any('moisture' in col for col in self.feature_cols):
-            # Since we don't know actual moisture level at inference time,
-            # we'll use a reasonable default (8% moisture = 0.08)
-            # This can be made configurable later
-            moisture_level = 0.08  # Default assumption for field deployment
+            moisture_level = 0.08  # Default assumption
             
             features['moisture_level'] = moisture_level
             features['moisture_squared'] = moisture_level ** 2
@@ -308,14 +334,22 @@ class FrontendDataCollector:
         return features
         
     def run_inference(self, grouped_data):
-        """Run ONNX inference with complete feature engineering"""
+        """
+        Run ONNX inference with complete feature engineering
+        
+        Parameters:
+            - grouped_data [list]: List of grouped measurement dictionaries.
+
+        Returns:
+            - inference_result [dict]: Dictionary with distance estimation results
+        """
         if self.session is None or not grouped_data:
             return None
         
         self.timing['inference_start'] = time.time()
         
         try:
-            # Build feature vector (matching training code)
+            # Build feature vector
             features = self.build_feature_vector(grouped_data)
             
             if features is None:
@@ -324,30 +358,25 @@ class FrontendDataCollector:
             # Create feature vector in correct order
             X = np.array([features.get(col, 0.0) for col in self.feature_cols])
             
-            # 🔍 DEBUG: Print RAW features first
             print(f"\n{'='*70}")
             print(f"DEBUG: RAW FEATURES (before standardization)")
             print(f"{'='*70}")
             for i, col in enumerate(self.feature_cols):
                 print(f"{i:2d}. {col:20s} = {X[i]:12.6f}")
             
-            # 🔧 FIX: Special handling for tx_power (constant features with near-zero std)
             X_std = np.zeros_like(X)
             
             for i, col in enumerate(self.feature_cols):
                 mean_val = self.scaler_mean.flatten()[i]
                 std_val = self.scaler_std.flatten()[i]
                 
-                # Check if this is a constant feature (std ≈ 0)
-                if std_val < 1e-6:  # Near-zero variance
-                    # Just center it, don't divide by tiny std
+                # Check if this is a constant feature (std = 0)
+                if std_val < 1e-6:
                     X_std[i] = X[i] - mean_val
-                    # print(f"[DEBUG] Skipping standardization for {col} (constant feature)")  # ← Comment out to reduce spam
                 else:
                     # Normal standardization
                     X_std[i] = (X[i] - mean_val) / std_val
             
-            # 🔍 DEBUG: Print STANDARDIZED features
             print(f"\n{'='*70}")
             print(f"DEBUG: STANDARDIZED FEATURES")
             print(f"{'='*70}")
@@ -359,7 +388,7 @@ class FrontendDataCollector:
             for i, col in enumerate(self.feature_cols):
                 print(f"{i:2d}. {col:20s} = {X_std[i]:12.6f}  (μ={self.scaler_mean.flatten()[i]:.3f}, σ={self.scaler_std.flatten()[i]:.6f})")
             
-            # Prepare for ONNX (needs shape [1, n_features])
+            # Prepare for ONNX
             X_input = X_std.astype(np.float32).reshape(1, -1)
             
             # ONNX Inference
@@ -367,7 +396,6 @@ class FrontendDataCollector:
             output_name = self.session.get_outputs()[0].name
             y_pred_log  = self.session.run([output_name], {input_name: X_input})[0][0][0]
             
-            # 🔍 DEBUG: Print inference results
             print(f"\n{'='*70}")
             print(f"Model Prediction:")
             print(f"  Log-space output:    {y_pred_log:.6f}")
@@ -397,7 +425,13 @@ class FrontendDataCollector:
             return None
     
     def send_to_backend(self, grouped_data, inference_result):
-        """Send processed data and inference results to backend"""
+        """
+        Send processed data and inference results to backend
+        
+        Parameters:
+            - grouped_data     [list]: List of grouped measurement dictionaries
+            - inference_result [dict]: Dictionary with distance estimation results
+        """
         if not grouped_data:
             print("[Frontend] No data to send")
             return
@@ -441,7 +475,12 @@ class FrontendDataCollector:
             print(f"[Frontend] Error sending to backend: {e}")
     
     def run_single_cycle(self, duration):
-        """Run a single measurement cycle"""
+        """
+        Run a single measurement cycle.
+        
+        Parameters:
+            - duration [int]: Duration of measurement collection in seconds
+        """
         # Clear measurements from previous cycle
         self.measurements = []
         
@@ -511,7 +550,13 @@ class FrontendDataCollector:
         print(f"{'-'*60}")
         
     def run_continuous(self, duration=MEASUREMENT_DURATION, delay=CYCLE_DELAY):
-        """Main continuous loop - runs measurement cycles indefinitely"""
+        """
+        Main continuous loop - runs measurement cycles indefinitely
+        
+        Parameters:
+            - duration [int]: Duration of each measurement cycle in seconds
+            - delay    [int]: Delay between measurement cycles in seconds
+        """
         print("="*60)
         print("RFID Frontend - Continuous Distance Estimation")
         print("="*60)
@@ -563,7 +608,7 @@ class FrontendDataCollector:
                 "radioStopConditions": {},
                 "reportFilter": {"duration": 0, "type": "RADIO_WIDE"},
                 "tagMetaData": ["ANTENNA", "RSSI", "CHANNEL", "PC", "XPC", "CRC", "MAC", "HOSTNAME", "SEEN_COUNT", "PHASE"],
-                "transmitPower": [29.0, 29.0],  # ← SET BOTH ANTENNAS TO 29.0 dBm
+                "transmitPower": [29.0, 29.0],
                 "type": "SIMPLE"
             }
         }
@@ -573,7 +618,7 @@ class FrontendDataCollector:
         print("[Setup] ✓ RFID reader configured with 29.0 dBm on both antennas\n")
         
         try:
-            # Infinite loop - runs until interrupted
+            # Infinite loop
             while True:
                 # Run one measurement cycle
                 self.run_single_cycle(duration)
@@ -618,6 +663,7 @@ class FrontendDataCollector:
 
 
 # =================================================================================================================================== #
+# ---------------------------------------------------------- MAIN FUNCTION ---------------------------------------------------------- #
 def main():
     """Entry point"""
     collector = FrontendDataCollector(
