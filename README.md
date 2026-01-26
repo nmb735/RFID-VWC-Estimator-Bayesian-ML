@@ -93,24 +93,78 @@ Runs the **Bayesian VWC Estimation Framework**:
 
 ## 🚀 Getting Started
 
-WIP. Will be updated once the project is finished.
+Follow these steps to set up the project:
 
-```bash
-# Clone repository
-git clone https://github.com/nmb735/RFID-VWC-Estimator-Bayesian-ML.git
-cd RFID-VWC-Estimator-Bayesian-ML
+1. **Clone the repository**:
+   ```bash
+   git clone https://github.com/nmb735/RFID-VWC-Estimator-Bayesian-ML.git
+   cd RFID-VWC-Estimator-Bayesian-ML
+   ```
 
-# (Optional) Create a virtual environment
-python3 -m venv venv
-source venv/bin/activate
+2. **(Optional) Create a virtual environment**:
+   ```bash
+   python3 -m venv venv
+   source venv/bin/activate
+   ```
 
-# Install dependencies
-pip install -r requirements.txt
-```
+3. **Install dependencies**:
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+4. **Set up the environment (Front-End)**:
+   - Run the setup script to configure the Raspberry Pi or virtual environment:
+     ```bash
+     bash setup.sh
+     ```
+
+5. **Run the back-end**:
+   - Execute the server:
+     ```bash
+     cd backend
+     python main_backend.py
+     ```
+
+6. **Run the front-end**:
+   - Execute the main script:
+     ```bash
+     cd frontend
+     python main_frontend.py
+     ```
+
+7. **Test the system**:
+   - Use the provided Jupyter notebooks in the `notebooks` directory to test and visualize the system's performance.
+
+---
 
 ## 🧩 Dependencies
 
-WIP. Will be updated once the project is finished.
+The project requires the following dependencies:
+
+- **Python 3.8+**
+- **Libraries**:
+  - `numpy`
+  - `scipy`
+  - `pandas`
+  - `matplotlib`
+  - `seaborn`
+  - `scikit-learn`
+  - `tensorflow`
+  - `pymc3`
+  - `mqtt`
+- **Hardware**:
+  - Raspberry Pi 4 (or equivalent)
+  - UHF RFID Reader and Antenna
+  - Passive UHF RFID Tags
+
+Install the Python dependencies using:
+```bash
+pip install -r requirements.txt
+```
+
+For hardware setup, refer to the documentation in the `docs/` folder.
+
+---
 
 ## 📋 License
 

@@ -1,32 +1,38 @@
 # =================================================================================================================================== #
 # ----------------------------------------------------------- DESCRIPTION ----------------------------------------------------------- #
-# Comprehensive VWC-aware synthetic data test using ALL available datasets with detailed validation metrics.                        #
-# This loads all your VWC datasets (0%, 4%, 8%, 12%, 16%, 20%) and tests synthetic data generation across all levels.              #
+# Comprehensive VWC-aware synthetic data test using ALL available datasets with detailed validation metrics.                          #
 # =================================================================================================================================== #
 
-import sys
-import os
-# Add the backend directory to the Python path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
-import seaborn as sns
-from sklearn.metrics import mean_squared_error, mean_absolute_error
-import torch
-import traceback
+# =================================================================================================================================== #
+# --------------------------------------------------------- PATH DIRECTORY ---------------------------------------------------------- #
+import sys                                                                                                                            #
+import os                                                                                                                             #                                             
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))                                                                     #                              
+# =================================================================================================================================== #
 
-# Import your modules
-import data_generator as sdg
-import data_validation as sdv
-import feature_engineering.data_manager as dm
-import distance_estimator.ppe_nn_distance as ppe
+
+# =================================================================================================================================== #
+# --------------------------------------------------------- EXTERNAL IMPORTS -------------------------------------------------------- #
+import torch                                                                              # PyTorch deep learning library.            #
+import json                                                                               # JSON handling.                            #
+import traceback                                                                          # Error handling and traceback.             #
+import numpy                              as np                                           # Numerical computing library.              #
+import pandas                             as pd                                           # Data manipulation and analysis.           #
+import matplotlib.pyplot                  as plt                                          # Data handling and plotting.               #
+import seaborn                            as sns                                          # Data manipulation and visualization.      #
+import data_generator                     as sdg                                          # Custom synthetic data generator module.   #
+import data_validation                    as sdv                                          # Custom data validation module.            #
+import feature_engineering.data_manager   as dm                                           # Custom data manager module.               #
+import distance_estimator.ppe_nn_distance as ppe                                          # Custom PPE-NN module.                     #
+from sklearn.metrics                      import mean_squared_error, mean_absolute_error  # Validation metrics.                       #   
+from itertools                            import product                                  # Combinatorial functions.                  #
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # --------------------------------------------------- HELPER FUNCTIONS -------------------------------------------------------------- #
 def make_json_serializable(obj):
-    """Convert objects to JSON-serializable format."""
     if isinstance(obj, dict):
         return {key: make_json_serializable(value) for key, value in obj.items()}
     elif isinstance(obj, list):
@@ -42,17 +48,29 @@ def make_json_serializable(obj):
     elif isinstance(obj, (int, float, str)) or obj is None:
         return obj
     else:
-        # For other types, try to convert to string
         try:
             return str(obj)
         except:
             return str(type(obj))
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
-# --------------------------------------------------- MULTI-VWC DATA LOADING ---------------------------------------------------- #
+# ----------------------------------------------------- MULTI-VWC DATA LOADING ------------------------------------------------------ #
 def load_all_vwc_datasets(base_path: str = "/home/nedal/Desktop/TFG/RFID-VWC-Estimator-Bayesian-ML/data", 
                          tag_filter: str = "000833b2ddd9014000000000") -> pd.DataFrame:
-    """Load ALL VWC datasets and combine them with proper VWC labeling."""
+    """
+    Load all VWC datasets and combine them with proper VWC labeling.
+
+    Parameters:
+        - base_path  [str] : Base directory path where VWC datasets are stored.
+        - tag_filter [str] : Specific tag ID to filter measurements.
+    
+    Returns:
+        - combined_df  [pd.DataFrame] : Combined DataFrame of all VWC datasets with features.
+        - feature_cols [list]         : List of feature column names.
+        - dataset_info [list]         : List of dictionaries with dataset summary information.
+    """
     
     # Define all your VWC datasets
     vwc_datasets = {
@@ -65,7 +83,7 @@ def load_all_vwc_datasets(base_path: str = "/home/nedal/Desktop/TFG/RFID-VWC-Est
     }
     
     all_dataframes = []
-    dataset_info = []
+    dataset_info   = []
     
     print("📁 Loading all VWC datasets...")
     
@@ -91,7 +109,7 @@ def load_all_vwc_datasets(base_path: str = "/home/nedal/Desktop/TFG/RFID-VWC-Est
                 )
                 
                 # Add VWC information to features
-                features_df['vwc_level'] = vwc_level
+                features_df['vwc_level']      = vwc_level
                 features_df['dataset_source'] = dataset_name
                 
                 all_dataframes.append(features_df)
@@ -129,11 +147,21 @@ def load_all_vwc_datasets(base_path: str = "/home/nedal/Desktop/TFG/RFID-VWC-Est
     print(f"  Features: {len(feature_cols)}")
     
     return combined_df, feature_cols, dataset_info
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # --------------------------------------------------- VWC-SPECIFIC ANALYSIS FUNCTIONS ----------------------------------------------- #
 def analyze_vwc_distribution(df: pd.DataFrame):
-    """Analyze distribution of samples across VWC levels."""
+    """
+    Analyze distribution of samples across VWC levels.
+
+    Parameters:
+        - df [pd.DataFrame] : DataFrame containing VWC-labeled data.
+
+    Returns:
+        - vwc_dist [pd.DataFrame] : DataFrame summarizing sample counts and distance stats per VWC level.
+    """
     print(f"\n📈 VWC Distribution Analysis:")
     
     vwc_dist = df.groupby('vwc_level').agg({
@@ -147,20 +175,29 @@ def analyze_vwc_distribution(df: pd.DataFrame):
     return vwc_dist
 
 def test_vwc_aware_synthetic_generation(real_df: pd.DataFrame, feature_cols: list):
-    """Test synthetic data generation using real VWC distribution."""
+    """
+    Test synthetic data generation using real VWC distribution.
+
+    Parameters:
+        - real_df      [pd.DataFrame] : Real data DataFrame with VWC labels.
+        - feature_cols [list]         : List of feature column names.
+
+    Returns:
+        - synthetic_df [pd.DataFrame] : Generated synthetic data DataFrame.
+    """
     print(f"\n🧪 Testing VWC-aware synthetic data generation...")
     
-    # Use the real VWC column as moisture input
+    # Moisture input
     real_df_with_vwc = real_df.copy()
-    real_df_with_vwc['moist'] = real_df_with_vwc['vwc_level']  # Map to expected column name
+    real_df_with_vwc['moist'] = real_df_with_vwc['vwc_level']  # Map to column name
     
     generator = sdg.BayesianRFIDDataGenerator(real_df_with_vwc, feature_cols, vwc_column='moist')
     
-    # Generate synthetic data across the full VWC range
+    # Generate synthetic data across the full range
     synthetic_df = generator.generate_synthetic_snapshots(
         n_samples=500,
-        distance_range=(0.1, 2.0),  # Use your actual distance range
-        vwc_range=(0.0, 0.20),      # Full VWC range from your data
+        distance_range=(0.1, 2.0),
+        vwc_range=(0.0, 0.20),
         physics_weight=0.75,
         noise_scale=0.15,
         include_vwc_label=True
@@ -179,7 +216,16 @@ def test_vwc_aware_synthetic_generation(real_df: pd.DataFrame, feature_cols: lis
     return synthetic_df
 
 def test_controlled_vwc_generation(real_df: pd.DataFrame, feature_cols: list):
-    """Generate controlled experiment data using your exact VWC levels."""
+    """
+    Generate controlled experiment data using your exact VWC levels.
+    
+    Parameters:
+        - real_df      [pd.DataFrame] : Real data DataFrame with VWC labels.
+        - feature_cols [list]         : List of feature column names.
+
+    Returns:
+        - controlled_df [pd.DataFrame] : Generated controlled experiment data DataFrame.
+    """
     print(f"\n🔬 Testing controlled VWC experiment with your exact levels...")
     
     # Use a representative subset of real data for generation
@@ -191,9 +237,9 @@ def test_controlled_vwc_generation(real_df: pd.DataFrame, feature_cols: list):
     
     generator = sdg.BayesianRFIDDataGenerator(base_df, feature_cols, vwc_column='moist')
     
-    # Use your exact VWC levels and distance range
+    # VWC levels and distance range
     vwc_levels = [0.00, 0.04, 0.08, 0.12, 0.16, 0.20]
-    distances = [0.2, 0.5, 1.0, 1.5, 2.0]
+    distances  = [0.2, 0.5, 1.0, 1.5, 2.0]
     
     controlled_df = generator.generate_controlled_experiment(
         distances=distances,
@@ -211,7 +257,17 @@ def test_controlled_vwc_generation(real_df: pd.DataFrame, feature_cols: list):
     return controlled_df
 
 def comprehensive_validation_analysis(real_df: pd.DataFrame, synthetic_df: pd.DataFrame, feature_cols: list):
-    """Comprehensive validation analysis including all metrics."""
+    """
+    Comprehensive validation analysis including all metrics.
+    
+    Parameters:
+        - real_df      [pd.DataFrame] : Real data DataFrame.
+        - synthetic_df [pd.DataFrame] : Synthetic data DataFrame.
+        - feature_cols [list]         : List of feature column names.
+
+    Returns:
+        - report [dict] : Comprehensive validation report.
+    """
     print(f"\n📊 COMPREHENSIVE VALIDATION ANALYSIS")
     print("="*60)
     
@@ -234,7 +290,7 @@ def comprehensive_validation_analysis(real_df: pd.DataFrame, synthetic_df: pd.Da
     
     # Show top 5 features by KS test p-value
     ks_tests = report['ks_tests']
-    ks_sorted = sorted(ks_tests.items(), key=lambda x: x[1][1], reverse=True)  # Sort by p-value
+    ks_sorted = sorted(ks_tests.items(), key=lambda x: x[1][1], reverse=True)
     print(f"  • Top 5 features passing KS test:")
     for i, (feature, (stat, pval)) in enumerate(ks_sorted[:5]):
         status = "✓" if pval > 0.05 else "✗"
@@ -280,7 +336,17 @@ def comprehensive_validation_analysis(real_df: pd.DataFrame, synthetic_df: pd.Da
 
 def test_nn_performance_across_vwc_levels(real_df: pd.DataFrame, synthetic_df: pd.DataFrame, 
                                         feature_cols: list):
-    """Test NN performance across different VWC levels and training scenarios."""
+    """
+    Test NN performance across different VWC levels and training scenarios.
+    
+    Parameters:
+        - real_df      [pd.DataFrame] : Real data DataFrame.
+        - synthetic_df [pd.DataFrame] : Synthetic data DataFrame.
+        - feature_cols [list]         : List of feature column names.
+
+    Returns:
+        - results [list] : List of dictionaries with performance metrics per scenario.
+    """
     print(f"\n🧠 NEURAL NETWORK PERFORMANCE ANALYSIS")
     print("="*60)
     
@@ -316,7 +382,7 @@ def test_nn_performance_across_vwc_levels(real_df: pd.DataFrame, synthetic_df: p
             # Train model
             model, scaler, metrics = ppe.train_distance_net(
                 X_train, y_train,
-                num_epochs=2000,  # Reduced for faster testing
+                num_epochs=2000,
                 batch_size=32,
                 lr=1e-3,
                 weight_decay=1e-4,
@@ -351,7 +417,16 @@ def test_nn_performance_across_vwc_levels(real_df: pd.DataFrame, synthetic_df: p
     return results
 
 def test_vwc_level_specific_performance(real_df: pd.DataFrame, feature_cols: list):
-    """Test NN performance on individual VWC levels."""
+    """
+    Test NN performance on individual VWC levels.
+    
+    Parameters:
+        - real_df      [pd.DataFrame] : Real data DataFrame with VWC labels.
+        - feature_cols [list]         : List of feature column names.
+
+    Returns:
+        - vwc_results [list] : List of dictionaries with performance metrics per VWC level and scenario.
+    """
     print(f"\n📊 VWC-LEVEL SPECIFIC PERFORMANCE ANALYSIS")
     print("="*60)
     
@@ -361,17 +436,17 @@ def test_vwc_level_specific_performance(real_df: pd.DataFrame, feature_cols: lis
     for vwc_level in vwc_levels:
         print(f"\n🔬 Testing VWC Level: {vwc_level:.1%}")
         
-        # Get data for this VWC level
+        # Get data
         vwc_data = real_df[real_df['vwc_level'] == vwc_level].copy()
         
-        if len(vwc_data) < 10:  # Need minimum samples
+        if len(vwc_data) < 10:  # Minimum samples
             print(f"    ⚠️  Insufficient data ({len(vwc_data)} samples), skipping")
             continue
         
         print(f"    Samples: {len(vwc_data)}")
         print(f"    Distance range: {vwc_data['distance'].min():.2f}-{vwc_data['distance'].max():.2f}m")
         
-        # Create synthetic data for this VWC level
+        # Create synthetic data
         vwc_data_with_moist = vwc_data.copy()
         vwc_data_with_moist['moist'] = vwc_level
         
@@ -381,7 +456,7 @@ def test_vwc_level_specific_performance(real_df: pd.DataFrame, feature_cols: lis
             syn_data = generator.generate_synthetic_snapshots(
                 n_samples=min(200, len(vwc_data) * 3),  # Adaptive sample size
                 distance_range=(vwc_data['distance'].min(), vwc_data['distance'].max()),
-                vwc_range=(vwc_level, vwc_level),  # Fixed VWC for this test
+                vwc_range=(vwc_level, vwc_level),
                 physics_weight=0.75,
                 noise_scale=0.1,
                 include_vwc_label=True
@@ -389,7 +464,7 @@ def test_vwc_level_specific_performance(real_df: pd.DataFrame, feature_cols: lis
             
             print(f"    Generated {len(syn_data)} synthetic samples")
             
-            # Test training scenarios for this VWC level
+            # Test training scenarios
             scenarios = [
                 ("Real Only", vwc_data[feature_cols].values, vwc_data['distance'].values),
                 ("Synthetic Only", syn_data[feature_cols].values, syn_data['distance'].values),
@@ -399,13 +474,13 @@ def test_vwc_level_specific_performance(real_df: pd.DataFrame, feature_cols: lis
             ]
             
             for scenario_name, X, y in scenarios:
-                if len(X) < 10:  # Need minimum samples for training
+                if len(X) < 10:  # Minimum samples for training
                     continue
                     
                 try:
                     _, _, metrics = ppe.train_distance_net(
                         X, y,
-                        num_epochs=1500,  # Reduced epochs for speed
+                        num_epochs=1500,
                         batch_size=min(32, len(X)//3),
                         val_size=0.15,
                         test_size=0.1
@@ -430,23 +505,28 @@ def test_vwc_level_specific_performance(real_df: pd.DataFrame, feature_cols: lis
     
     return vwc_results
 
-# Add this function after the existing functions, before the main() function
-
 def comprehensive_parameter_sweep(real_df: pd.DataFrame, feature_cols: list):
-    """Comprehensive parameter sweep testing different alpha, sigma, N, and VWC configurations."""
+    """
+    Comprehensive parameter sweep testing different alpha, sigma, N, and VWC configurations.
+    
+    Parameters:
+        - real_df      [pd.DataFrame] : Real data DataFrame with VWC labels.
+        - feature_cols [list]         : List of feature column names.
+
+    Returns:
+        - sweep_results [list] : List of dictionaries with performance metrics per configuration.
+    """
     print(f"\n🔄 COMPREHENSIVE PARAMETER SWEEP")
     print("="*60)
     print("Testing combinations of: physics_weight (α), noise_scale (σ), n_samples (N), and VWC levels")
     
     # Define parameter ranges for sweep
-    physics_weights = [0.25, 0.50, 0.75, 0.90]  # Alpha values
-    noise_scales = [0.05, 0.10, 0.15, 0.25]     # Sigma values  
-    sample_sizes = [100, 250, 500, 750]          # N values
-    vwc_levels = [0.00, 0.04, 0.08, 0.12, 0.16, 0.20]  # Your VWC levels
+    physics_weights = [0.25, 0.50, 0.75, 0.90]              # Alpha values
+    noise_scales    = [0.05, 0.10, 0.15, 0.25]              # Sigma values  
+    sample_sizes    = [100, 250, 500, 750]                  # N values
+    vwc_levels      = [0.00, 0.04, 0.08, 0.12, 0.16, 0.20]  # VWC levels
     
-    # Create all combinations (this will be a lot!)
-    from itertools import product
-    
+    # Create all combinations  
     all_configs = list(product(physics_weights, noise_scales, sample_sizes, vwc_levels))
     
     print(f"📊 Total configurations to test: {len(all_configs)}")
@@ -456,10 +536,10 @@ def comprehensive_parameter_sweep(real_df: pd.DataFrame, feature_cols: list):
     print(f"   • VWC levels:          {vwc_levels}")
     
     # For computational efficiency, sample a subset if too many configs
-    if len(all_configs) > 64:  # Limit to reasonable number
+    if len(all_configs) > 64:  # Limit
         print(f"⚡ Sampling 64 random configurations for efficiency...")
         import random
-        random.seed(42)  # For reproducibility
+        random.seed(42)
         selected_configs = random.sample(all_configs, 64)
     else:
         selected_configs = all_configs
@@ -473,7 +553,7 @@ def comprehensive_parameter_sweep(real_df: pd.DataFrame, feature_cols: list):
             # Get data for this VWC level
             vwc_data = real_df[real_df['vwc_level'] == vwc_level].copy()
             
-            if len(vwc_data) < 5:  # Need minimum real data
+            if len(vwc_data) < 5:  # Minimum real data
                 print(f"    ⚠️  Insufficient real data ({len(vwc_data)} samples), skipping")
                 sweep_results.append({
                     'physics_weight': alpha,
@@ -534,7 +614,7 @@ def comprehensive_parameter_sweep(real_df: pd.DataFrame, feature_cols: list):
             # Train neural network
             _, _, metrics = ppe.train_distance_net(
                 X_combined, y_combined,
-                num_epochs=1000,  # Reduced for speed in parameter sweep
+                num_epochs=1000,
                 batch_size=min(32, len(X_combined)//4),
                 val_size=0.15,
                 test_size=0.1
@@ -634,7 +714,15 @@ def comprehensive_parameter_sweep(real_df: pd.DataFrame, feature_cols: list):
     return sweep_results
 
 def analyze_parameter_interactions(sweep_results: list):
-    """Analyze interactions between parameters."""
+    """
+    Analyze interactions between parameters.
+    
+    Parameters:
+        - sweep_results [list] : List of dictionaries with performance metrics per configuration.
+
+    Returns:
+        - interaction_results [dict] : Dictionary with interaction matrices.
+    """
     print(f"\n🔄 PARAMETER INTERACTION ANALYSIS")
     print("="*60)
     
@@ -681,10 +769,12 @@ def analyze_parameter_interactions(sweep_results: list):
         print(f"  {i+1:2d}. MAE={config['test_mae']:.4f}m | α={config['physics_weight']:.2f} σ={config['noise_scale']:.2f} N={config['n_samples']:.0f} VWC={config['vwc_level']:.2%}")
     
     return interaction_results
+# =================================================================================================================================== #
 
-# Now update the main() function to include the parameter sweep
+
+# =================================================================================================================================== #
+# ----------------------------------------------------------- MAIN FUNCTION --------------------------------------------------------- #
 def main():
-    """Main comprehensive test function."""
     print("="*80)
     print("COMPREHENSIVE VWC-AWARE SYNTHETIC DATA ANALYSIS")
     print("Using ALL available VWC datasets + Parameter Sweep")
@@ -695,7 +785,6 @@ def main():
     BASE_PATH = "/home/nedal/Desktop/TFG/RFID-VWC-Estimator-Bayesian-ML/data"
     
     try:
-        # Steps 1-7: Keep existing steps...
         print("🔄 STEP 1: Loading all VWC datasets...")
         real_df, feature_cols, dataset_info = load_all_vwc_datasets(BASE_PATH, TAG_ID)
         
@@ -717,19 +806,16 @@ def main():
         print("🔄 STEP 7: VWC-level specific performance analysis...")
         vwc_results = test_vwc_level_specific_performance(real_df, feature_cols)
         
-        # NEW STEPS: Parameter sweep
         print("🔄 STEP 8: Comprehensive parameter sweep...")
         sweep_results = comprehensive_parameter_sweep(real_df, feature_cols)
         
         print("🔄 STEP 9: Parameter interaction analysis...")
         interaction_results = analyze_parameter_interactions(sweep_results)
         
-        # Updated summary and results
         print("\n" + "="*80)
         print("COMPREHENSIVE RESULTS SUMMARY + PARAMETER SWEEP")
         print("="*80)
         
-        # Existing summaries...
         print(f"\n🧠 NEURAL NETWORK PERFORMANCE SUMMARY:")
         nn_df = pd.DataFrame([r for r in nn_results if 'error' not in r])
         if len(nn_df) > 0:
@@ -742,7 +828,6 @@ def main():
             summary = vwc_df.groupby(['vwc_level', 'scenario'])['test_mae'].mean().round(4)
             print(summary.to_string())
         
-        # NEW: Parameter sweep summary
         print(f"\n🔄 PARAMETER SWEEP SUMMARY:")
         sweep_df = pd.DataFrame(sweep_results)
         successful_sweep = sweep_df[sweep_df['status'] == 'success']
@@ -760,10 +845,9 @@ def main():
         print(f"  • MMD: {validation_report['mmd']:.6f}")
         print(f"  • KS Test Pass Rate: {validation_report['quality_summary']['ks_pass_rate']:.1%}")
         
-        # Save results (including new parameter sweep results)
+        # Save results
         timestamp = pd.Timestamp.now().strftime("%Y%m%d_%H%M%S")
         
-        # Existing saves...
         real_df.to_csv(f"real_multi_vwc_data_{timestamp}.csv", index=False)
         synthetic_df.to_csv(f"synthetic_multi_vwc_data_{timestamp}.csv", index=False)
         controlled_df.to_csv(f"controlled_multi_vwc_data_{timestamp}.csv", index=False)
@@ -773,12 +857,11 @@ def main():
         if len(vwc_df) > 0:
             vwc_df.to_csv(f"vwc_specific_results_{timestamp}.csv", index=False)
         
-        # NEW: Save parameter sweep results
+        # Save parameter sweep results
         sweep_df.to_csv(f"parameter_sweep_results_{timestamp}.csv", index=False)
         
         # Save validation report
         try:
-            import json
             with open(f"validation_report_{timestamp}.json", 'w') as f:
                 report_serializable = make_json_serializable(validation_report)
                 json.dump(report_serializable, f, indent=2)
@@ -802,15 +885,17 @@ def main():
             'nn_results': nn_results,
             'vwc_results': vwc_results,
             'feature_cols': feature_cols,
-            'sweep_results': sweep_results,  # NEW
-            'interaction_results': interaction_results  # NEW
+            'sweep_results': sweep_results,
+            'interaction_results': interaction_results
         }
         
     except Exception as e:
         print(f"\n❌ Error during comprehensive analysis: {e}")
         traceback.print_exc()
         return None
+# =================================================================================================================================== #
     
+
 # =================================================================================================================================== #
 # --------------------------------------------------------- SCRIPT EXECUTION -------------------------------------------------------- #
 if __name__ == "__main__":
@@ -823,3 +908,4 @@ if __name__ == "__main__":
         print(f"  - VWC levels tested: {sorted(results['real_data']['vwc_level'].unique())}")
         print(f"  - Synthetic samples generated: {len(results['synthetic_data'])}")
         print(f"  - Overall data quality: {results['validation_report']['quality_summary']['overall_quality']}")
+# =================================================================================================================================== #

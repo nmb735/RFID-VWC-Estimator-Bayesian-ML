@@ -563,26 +563,19 @@ def validation_metrics(y_true, y_mean, y_lo, y_hi):
 
 
 def posterior_summary(guide, model_fn, model_args, num_samples=2000, site_names=None, device="cpu"):
-    """Compute a simple posterior summary (mean, std) for latent sites.
+    """
+    Compute a simple posterior summary (mean, std) for latent sites.
 
-    Parameters
-    ----------
-    guide : pyro.infer.autoguide
-        Trained guide (e.g., AutoNormal).
-    model_fn : callable
-        The Pyro model function (used only to provide site structure for Predictive).
-    model_args : tuple
-        Positional args to pass to model/guide.
-    num_samples : int
-        Number of posterior samples to draw from the guide.
-    site_names : list[str] or None
-        If provided, only those sites are summarized.
-    device : str
-        'cpu' recommended for saving.
+    Parameters:
+        - guide       [pyro.infer.autoguide] : Trained guide (e.g., AutoNormal).
+        - model_fn    [callable]             : The Pyro model function (used only to provide site structure for Predictive).
+        - model_args  [tuple]                : Positional args to pass to model/guide.
+        - num_samples [int]                  : Number of posterior samples to draw from the guide.
+        - site_names  [list[str] or None]    : If provided, only those sites are summarized.
+        - device      [str]                  : 'cpu' recommended for saving.
 
     Returns
-    -------
-    dict : {site: {'mean': tensor, 'sd': tensor}}
+        - out [dict] : Dictionary of the following structure {site: {'mean': tensor, 'sd': tensor}}
     """
     predictive = Predictive(model_fn, guide=guide, num_samples=num_samples, return_sites=site_names)
     samples = predictive(*model_args)
@@ -590,7 +583,6 @@ def posterior_summary(guide, model_fn, model_args, num_samples=2000, site_names=
     for k,v in samples.items():
         if site_names is not None and k not in site_names:
             continue
-        # v shape: [S, ...]
         v = v.detach().to(device)
         out[k] = {
             "mean": v.mean(dim=0),
@@ -600,25 +592,19 @@ def posterior_summary(guide, model_fn, model_args, num_samples=2000, site_names=
 
 
 def save_posterior_for_next_stage(path, guide, mapping, model_args, num_samples=3000, site_names=None):
-    """Save regression-1 posterior summary + mappings so regression-2 can reuse as priors.
+    """
+    Save regression-1 posterior summary + mappings so regression-2 can reuse as priors.
 
     This is the simplest way to implement your 'hard prior' cascade described in the thesis plan:
     Regression-2 loads this file and uses the posterior mean (and optionally std) from regression-1.
 
-    Parameters
-    ----------
-    path : str or Path
-        Output .pt path.
-    guide : pyro guide
-        Trained guide from regression-1.
-    mapping : dict
-        The mapping dict returned by fit() with keys tx/rx/tag. Must be reused in regression-2.
-    model_args : tuple
-        Tensors passed to the regression-1 model (from make_tensors()).
-    num_samples : int
-        Posterior sample count.
-    site_names : list[str] or None
-        Sites to save. If None, we save a reasonable default set.
+    Parameters: 
+        - path        [str or Path]       : Output .pt path.
+        - guide       [pyro guide]        : Trained guide from regression-1.
+        - mapping     [dict]              : The mapping dict returned by fit() with keys tx/rx/tag. Must be reused in regression-2.
+        - model_args  [tuple]             : Tensors passed to the regression-1 model (from make_tensors()).
+        - num_samples [int]               : Posterior sample count.
+        - site_names  [list[str] or None] : Sites to save. If None, we save a reasonable default set.
     """
     if site_names is None:
         site_names = [

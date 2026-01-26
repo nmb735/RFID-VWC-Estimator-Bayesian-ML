@@ -1,36 +1,49 @@
 # =================================================================================================================================== #
 # ----------------------------------------------------------- DESCRIPTION ----------------------------------------------------------- #
-# Converts the trained moisture-aware PyTorch model to ONNX format for efficient deployment on the Raspberry Pi.                    #
-# This script handles the new moisture-aware features and exports both the model and metadata.                                       #
+# Converts the trained moisture-aware PyTorch model to ONNX format for efficient deployment on the Raspberry Pi.                      #
+# This script handles the new moisture-aware features and exports both the model and metadata.                                        #
 # =================================================================================================================================== #
 
-import sys
-import os
-# Add the backend directory to the Python path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-import torch
-import json
-import numpy as np
-from ppe_nn_distance import PPE_NN
+# =================================================================================================================================== #
+# --------------------------------------------------------- PATH DIRECTORY ---------------------------------------------------------- #
+import sys                                                                                                                            #
+import os                                                                                                                             #                                             
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))                                                                     #                              
+# =================================================================================================================================== #
+
+
+# =================================================================================================================================== #
+# --------------------------------------------------------- EXTERNAL IMPORTS -------------------------------------------------------- #
+import torch                          # PyTorch for model handling.                                                                   #
+import json                           # JSON for metadata saving.                                                                     #
+import numpy as np                    # Numerical operations.                                                                         # 
+import onnxruntime as ort             # ONNX Runtime for model verification.                                                          #      
+from   ppe_nn_distance import PPE_NN  # Custom PPE-NN.                                                                                #
+# =================================================================================================================================== #
+
 
 # =================================================================================================================================== #
 # ------------------------------------------------------------ CONFIGURATION -------------------------------------------------------- #
-# Update these paths based on where your model was saved
-MODEL_PATH = "/home/nedal/Desktop/TFG/RFID-VWC-Estimator-Bayesian-ML/backend/distance_estimator/moisture_distance_model.pt"
-OUTPUT_DIR = "/home/nedal/Desktop/TFG/RFID-VWC-Estimator-Bayesian-ML"
-ONNX_MODEL_PATH = os.path.join(OUTPUT_DIR, "distance_net.onnx")
-METADATA_PATH = os.path.join(OUTPUT_DIR, "distance_net_metadata.json")
+MODEL_PATH = "/home/nedal/Desktop/TFG/RFID-VWC-Estimator-Bayesian-ML/backend/distance_estimator/moisture_distance_model.pt"           #
+OUTPUT_DIR = "/home/nedal/Desktop/TFG/RFID-VWC-Estimator-Bayesian-ML"                                                                 #                                    
+ONNX_MODEL_PATH = os.path.join(OUTPUT_DIR, "distance_net.onnx")                                                                       #
+METADATA_PATH   = os.path.join(OUTPUT_DIR, "distance_net_metadata.json")                                                              #
 # =================================================================================================================================== #
 
+
+# =================================================================================================================================== #
+# ----------------------------------------------------------- MAIN FUNCTION --------------------------------------------------------- #
 def main():
-    """Export moisture-aware distance model to ONNX format for edge deployment."""
+    """
+    Export moisture-aware distance model to ONNX format for edge deployment.
+    """
     
     print("="*80)
     print("EXPORTING MOISTURE-AWARE DISTANCE MODEL TO ONNX")
     print("="*80)
     
-    # Step 1: Load the trained model
+    # STEP 1: Load the trained model
     print(f"\n[1/5] Loading trained model from {MODEL_PATH}...")
     
     if not os.path.exists(MODEL_PATH):
@@ -45,12 +58,13 @@ def main():
         print(f"❌ Error loading model: {e}")
         return False
     
-    # Step 2: Extract model information
+
+    # STEP 2: Extract model information
     print(f"\n[2/5] Extracting model information...")
     
-    feature_cols = checkpoint['feature_cols']
-    scaler = checkpoint['scaler']
-    metrics = checkpoint.get('metrics', {})
+    feature_cols     = checkpoint['feature_cols']
+    scaler           = checkpoint['scaler']
+    metrics          = checkpoint.get('metrics', {})
     moisture_results = checkpoint.get('moisture_results', [])
     
     input_dim = len(feature_cols)
@@ -68,7 +82,8 @@ def main():
     else:
         print(f"  - No explicit moisture features found")
     
-    # Step 3: Rebuild and load the model
+
+    # STEP 3: Rebuild and load the model
     print(f"\n[3/5] Rebuilding model architecture...")
     
     try:
@@ -80,7 +95,8 @@ def main():
         print(f"❌ Error rebuilding model: {e}")
         return False
     
-    # Step 4: Export to ONNX
+
+    # STEP 4: Export to ONNX
     print(f"\n[4/5] Exporting to ONNX format...")
     
     try:
@@ -92,8 +108,8 @@ def main():
         
         # Export to ONNX
         torch.onnx.export(
-            model,                              # Model to export
-            dummy_input,                        # Dummy input
+            model,                             # Model to export
+            dummy_input,                       # Dummy input
             ONNX_MODEL_PATH,                   # Output path
             export_params=True,                # Export parameters
             opset_version=11,                  # ONNX opset version
@@ -133,7 +149,7 @@ def main():
         
         scaler_json['log_offset'] = float(scaler['log_offset'])
         
-        # Create comprehensive metadata
+        # Create metadata
         metadata = {
             'model_info': {
                 'architecture': 'PPE_NN',
@@ -181,19 +197,18 @@ def main():
         print(f"❌ Error saving metadata: {e}")
         return False
     
-    # Step 6: Verification and summary
+    # STEP 6: Verification and summary
     print(f"\n" + "="*80)
     print("EXPORT COMPLETE - VERIFICATION")
     print("="*80)
     
     # Test ONNX model loading
     try:
-        import onnxruntime as ort
         session = ort.InferenceSession(ONNX_MODEL_PATH)
         
         # Test inference
-        test_input = np.random.randn(1, input_dim).astype(np.float32)
-        input_name = session.get_inputs()[0].name
+        test_input  = np.random.randn(1, input_dim).astype(np.float32)
+        input_name  = session.get_inputs()[0].name
         output_name = session.get_outputs()[0].name
         result = session.run([output_name], {input_name: test_input})
         
@@ -235,8 +250,13 @@ def main():
     print("="*80)
     
     return True
+# =================================================================================================================================== #
 
+
+# =================================================================================================================================== #
+# ------------------------------------------------------------- EXECUTION ----------------------------------------------------------- #
 if __name__ == "__main__":
     success = main()
     if not success:
         sys.exit(1)
+# =================================================================================================================================== #
