@@ -121,14 +121,12 @@ Follow these steps to set up the project:
 5. **Run the back-end**:
    - Execute the server:
      ```bash
-     cd backend
      python main_backend.py
      ```
 
 6. **Run the front-end**:
    - Execute the main script:
      ```bash
-     cd frontend
      python main_frontend.py
      ```
 
