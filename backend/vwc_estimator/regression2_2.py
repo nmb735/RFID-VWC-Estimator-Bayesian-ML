@@ -409,14 +409,12 @@ def optimized_ci(stack, alpha=0.05, method='hdi'):
     ns_, n_obs = stack.shape
     
     if method == 'hdi':
-        # Highest Density Interval (often tighter than quantiles)
+        # Highest Density Interval
         sorted_stack, _ = torch.sort(stack, dim=0)
         
-        # Find the shortest interval containing (1-alpha) of the mass
         interval_size = int((1 - alpha) * ns_)
         interval_widths = sorted_stack[interval_size:] - sorted_stack[:ns_-interval_size]
         
-        # Find the shortest interval
         min_width_idx = torch.argmin(interval_widths, dim=0)
         
         lo = sorted_stack.gather(0, min_width_idx.unsqueeze(0)).squeeze(0)
@@ -435,13 +433,13 @@ def optimized_ci(stack, alpha=0.05, method='hdi'):
     return mean, lo, hi
 
 
-
- # Enhanced validation metrics
-
-
 def enhanced_validation_metrics(y_true, results_dict):
     """
     Compute enhanced validation metrics including uncertainty decomposition.
+
+    Parameters:
+        - y_true        [torch.Tensor] : True RSSI values.
+        - results_dict  [dict]         : Dictionary containing model predictions and uncertainties.
     """
     y_mean, y_lo, y_hi, _ = results_dict['y']
     epistemic_mean, epistemic_lo, epistemic_hi = results_dict['epistemic']
@@ -449,23 +447,23 @@ def enhanced_validation_metrics(y_true, results_dict):
     
     y_true_np = y_true.detach().cpu().numpy()
     y_mean_np = y_mean.detach().cpu().numpy()
-    y_lo_np = y_lo.detach().cpu().numpy()
-    y_hi_np = y_hi.detach().cpu().numpy()
+    y_lo_np   = y_lo.detach().cpu().numpy()
+    y_hi_np   = y_hi.detach().cpu().numpy()
     
     # Basic metrics
     resid = y_true_np - y_mean_np
-    mae = np.mean(np.abs(resid))
-    rmse = np.sqrt(np.mean(resid**2))
+    mae   = np.mean(np.abs(resid))
+    rmse  = np.sqrt(np.mean(resid**2))
     
     # Coverage probabilities
     picp95 = np.mean((y_true_np >= y_lo_np) & (y_true_np <= y_hi_np))
     
     # Uncertainty quality metrics
-    total_width = y_hi_np - y_lo_np  # Full 95% CI width
+    total_width      = y_hi_np - y_lo_np  # Full 95% CI width
     mean_total_width = np.mean(total_width)
     
     # Epistemic uncertainty (95% CI width)
-    epistemic_width = (epistemic_hi - epistemic_lo).detach().cpu().numpy()
+    epistemic_width      = (epistemic_hi - epistemic_lo).detach().cpu().numpy()
     mean_epistemic_width = np.mean(epistemic_width)
     
     # Aleatoric uncertainty (convert σ to 95% CI width: ±1.96σ)
@@ -496,8 +494,8 @@ def enhanced_validation_metrics(y_true, results_dict):
         "Mean_Interval_Width": mean_total_width,
         "Mean_Interval_Width_Expected": expected_total_mean,
         "Epistemic_Width": mean_epistemic_width,
-        "Aleatoric_Width": mean_aleatoric_width,  # Now consistent units
-        "Aleatoric_Sigma": np.mean(aleatoric_sigma),  # Original σ values
+        "Aleatoric_Width": mean_aleatoric_width, 
+        "Aleatoric_Sigma": np.mean(aleatoric_sigma),
         "Uncertainty_Ratio": uncertainty_ratio,
         "Mathematical_Consistency": abs(mean_total_width - expected_total_mean) / mean_total_width
     }
@@ -614,18 +612,18 @@ def posterior_predictive(df, guide, mapping, ns=500, tie_rx_to_tx=True, learn_rs
     
     # Convert to tensors
     pr_stack = torch.stack(pr_samples)
-    y_stack = torch.stack(y_samples)
+    y_stack  = torch.stack(y_samples)
     epistemic_stack = torch.stack(epistemic_samples)
     aleatoric_stack = torch.stack(aleatoric_samples)
     
     # Compute CIs with improved method
     if ci_method == 'hdi':
         pr_mean, pr_lo, pr_hi = optimized_ci(pr_stack, method='hdi')
-        y_mean, y_lo, y_hi = optimized_ci(y_stack, method='hdi')
+        y_mean, y_lo, y_hi    = optimized_ci(y_stack, method='hdi')
         epistemic_mean, epistemic_lo, epistemic_hi = optimized_ci(epistemic_stack, method='hdi')
     else:
         pr_mean, pr_lo, pr_hi = improved_ci(pr_stack)
-        y_mean, y_lo, y_hi = improved_ci(y_stack)
+        y_mean, y_lo, y_hi    = improved_ci(y_stack)
         epistemic_mean, epistemic_lo, epistemic_hi = improved_ci(epistemic_stack)
     
     # Estimate aleatoric uncertainty (average noise)
@@ -700,10 +698,10 @@ def summarize_posterior_params(param_names=None):
     store = pyro.get_param_store()
     for p in param_names:
         # Use square brackets instead of .get()
-        loc_key = f"{p}_loc"
+        loc_key   = f"{p}_loc"
         scale_key = f"{p}_scale"
         
-        loc = store[loc_key] if loc_key in store else None
+        loc   = store[loc_key] if loc_key in store else None
         scale = store[scale_key] if scale_key in store else None
         
         summ[p] = {
@@ -739,26 +737,17 @@ def validation_metrics(y_true, y_mean, y_lo, y_hi):
 
 
 def posterior_summary(guide, model_fn, model_args, num_samples=2000, site_names=None, device="cpu"):
-    """Compute a simple posterior summary (mean, std) for latent sites.
+    """
+    Compute a simple posterior summary (mean, std) for latent sites.
 
-    Parameters
-    ----------
-    guide : pyro.infer.autoguide
-        Trained guide (e.g., AutoNormal).
-    model_fn : callable
-        The Pyro model function (used only to provide site structure for Predictive).
-    model_args : tuple
-        Positional args to pass to model/guide.
-    num_samples : int
-        Number of posterior samples to draw from the guide.
-    site_names : list[str] or None
-        If provided, only those sites are summarized.
-    device : str
-        'cpu' recommended for saving.
+    Parameters:
+        - guide       [AutoNormal]   : Trained variational guide.
+        - model_fn    [callable]     : The model function.
+        - model_args  [tuple]        : Arguments to pass to the model function.
+        - num_samples [int]          : Number of posterior samples to draw.
+        - site_names  [list or None] : List of site names to summarize. If None, summarize all.
+        - device      [str]          : Device to move tensors to.
 
-    Returns
-    -------
-    dict : {site: {'mean': tensor, 'sd': tensor}}
     """
     predictive = Predictive(model_fn, guide=guide, num_samples=num_samples, return_sites=site_names)
     samples = predictive(*model_args)
@@ -776,25 +765,22 @@ def posterior_summary(guide, model_fn, model_args, num_samples=2000, site_names=
 
 
 def save_posterior_for_next_stage(path, guide, mapping, model_args, num_samples=3000, site_names=None):
-    """Save regression-1 posterior summary + mappings so regression-2 can reuse as priors.
+    """
+    Save regression-1 posterior summary + mappings so regression-2 can reuse as priors.
 
-    This is the simplest way to implement your 'hard prior' cascade described in the thesis plan:
-    Regression-2 loads this file and uses the posterior mean (and optionally std) from regression-1.
+    Simplest way to implement 'hard prior' cascade: Regression-2 loads this file and uses the posterior 
+    mean (and optionally std) from regression-1.
 
-    Parameters
-    ----------
-    path : str or Path
-        Output .pt path.
-    guide : pyro guide
-        Trained guide from regression-1.
-    mapping : dict
-        The mapping dict returned by fit() with keys tx/rx/tag. Must be reused in regression-2.
-    model_args : tuple
-        Tensors passed to the regression-1 model (from make_tensors()).
-    num_samples : int
-        Posterior sample count.
-    site_names : list[str] or None
-        Sites to save. If None, we save a reasonable default set.
+    Parameters:
+        - path         [str]          : File path to save the posterior summary.
+        - guide        [AutoNormal]   : Trained variational guide from regression-1.
+        - mapping      [dict]         : Metadata including mappings and counts from regression-1.
+        - model_args   [tuple]        : Arguments to pass to the model function.
+        - num_samples  [int]          : Number of posterior samples to draw.
+        - site_names   [list or None] : List of site names to summarize. If None, uses default set.
+
+    Returns:
+        - path [str] : Path where the posterior summary was saved.
     """
     if site_names is None:
         site_names = [
@@ -818,18 +804,16 @@ def save_posterior_for_next_stage(path, guide, mapping, model_args, num_samples=
     return str(path)
 
 
-# In regression2_2.py - Add VWC function and modify model
 def vwc_attenuation_dbm(vwc_percent):
     """
     Quadratic VWC attenuation function.
     
     Parameters:
-        vwc_percent: VWC in percentage (0-100%)
+        vwc_percent [float]: VWC in percentage (0-100%)
     
     Returns:
-        attenuation_db: Additional attenuation in dB due to VWC
+        attenuation_db [float]: Additional attenuation in dB due to VWC
     """
-    #return 0.008164143316 * vwc_percent**2 + 0.454804866231 * vwc_percent - 0.102465327123
     return -0.0577 * vwc_percent**2 + 2.2456 * vwc_percent - 0.5126
 
 
@@ -837,25 +821,19 @@ def solve_vwc_quadratic(attenuation_db):
     """
     Solve quadratic equation for VWC given attenuation.
     
-    0.008164143316*x² + 0.454804866231*x - (0.102465327123 + attenuation_db) = 0
-    
     Parameters:
-        attenuation_db: Measured additional attenuation in dB
+        attenuation_db [float] : Measured additional attenuation in dB
     
     Returns:
-        vwc_percent: Estimated VWC in percentage (takes positive root)
+        vwc_percent [float] : Estimated VWC in percentage (takes positive root)
     """
-    #a = 0.008164143316
-    #b = 0.454804866231
-    #c = -0.102465327123 - attenuation_db
-
     a = -0.0577
     b = 2.2456
     c = -0.5126 - attenuation_db
     
     discriminant = b**2 - 4*a*c
     
-    # Handle negative discriminant (no real solution)
+    # Handle negative discriminant
     if isinstance(discriminant, torch.Tensor):
         discriminant = discriminant.clamp_min(0)
     else:
@@ -863,39 +841,29 @@ def solve_vwc_quadratic(attenuation_db):
     
     sqrt_discriminant = torch.sqrt(discriminant) if isinstance(discriminant, torch.Tensor) else np.sqrt(discriminant)
     
-    # Take positive root (VWC should be positive)
+    # Take positive root
     vwc = (-b + sqrt_discriminant) / (2*a)
     
-    # Clamp to reasonable VWC range (0-100%)
+    # Clamp
     if isinstance(vwc, torch.Tensor):
         return vwc.clamp(0, 100)
     else:
         return np.clip(vwc, 0, 100)
 
 
-@torch.no_grad()
-def estimate_vwc_from_measurements(df, guide_dry, mapping_dry, ns=5000, target_distance=1.0, 
-                                 use_bayesian=True, **kwargs):
+def estimate_vwc_from_measurements(df, guide_dry, mapping_dry, ns=5000, target_distance=1.0, **kwargs):
     """
-    Enhanced VWC estimation with option for fully Bayesian approach.
-    """
-    # Filter measurements at target distance (use broader tolerance)
-    df_target = df[np.abs(df['distance'] - target_distance) < 0.1].copy()
-    
-    if len(df_target) == 0:
-        raise ValueError(f"No measurements found near distance {target_distance}m")
-    
-    if use_bayesian:
-        # Use the new Bayesian estimation
-        return estimate_vwc_bayesian(df_target, guide_dry, mapping_dry, ns=ns, **kwargs)
-    else:
-        # Keep original deterministic approach for comparison
-        return estimate_vwc_from_measurements_original(df_target, guide_dry, mapping_dry, ns=ns, **kwargs)
+    Estimate VWC from measurements at a specific distance using a dry soil model.
 
-
-def estimate_vwc_from_measurements_original(df, guide_dry, mapping_dry, ns=5000, target_distance=1.0, **kwargs):
-    """
-    Original VWC estimation approach (for comparison).
+    Parameters:
+        - df              [pd.DataFrame] : Dataframe containing measurements (potentially wet soil).
+        - guide_dry       [AutoNormal]   : Trained variational guide for dry soil model.
+        - mapping_dry     [dict]         : Metadata including mappings for dry soil model.
+        - ns              [int]          : Number of posterior samples to draw.
+        - target_distance [float]        : Distance (in meters) at which to estimate VWC.
+    
+    Returns:
+        - dict : Dictionary containing VWC estimate and related statistics.
     """
     # Filter measurements at target distance (use broader tolerance)
     df_target = df[np.abs(df['distance'] - target_distance) < 0.1].copy()
@@ -915,7 +883,7 @@ def estimate_vwc_from_measurements_original(df, guide_dry, mapping_dry, ns=5000,
     # Observed RSSI from potentially wet soil
     y_observed = torch.tensor(df_target['rssi'].values, dtype=torch.float32)
     
-    # Calculate attenuation (difference between dry prediction and observation)
+    # Calculate attenuation
     if len(y_observed) > 1:
         y_observed_mean = y_observed.mean()
         y_mean_dry_mean = y_mean_dry.mean()
@@ -971,12 +939,20 @@ def estimate_vwc_from_measurements_original(df, guide_dry, mapping_dry, ns=5000,
 def validate_vwc_estimation(df_all, guide_dry, mapping_dry, ns=3000, **kwargs):
     """
     Validate VWC estimation across all VWC levels in the dataset.
+
+    Parameters:
+        - df_all        [pd.DataFrame] : Dataframe containing all measurements with known VWC.
+        - guide_dry     [AutoNormal]   : Trained variational guide for dry soil model.
+        - mapping_dry   [dict]         : Metadata including mappings for dry soil model.
+        - ns            [int]          : Number of posterior samples to draw.
+
+    Returns:
+        - dict : Dictionary containing validation results and metrics.
     """
     # Get unique VWC levels
     vwc_levels = sorted(df_all['vwc'].unique())
-    # Use actual distances from your data instead of fixed ones
     available_distances = sorted(df_all['distance'].unique())
-    distances = available_distances[::8]  # Sample every 8th distance to avoid too many
+    distances = available_distances[::8]
     
     print(f"Available distances: {available_distances[:5]}...{available_distances[-5:]}")
     print(f"Using distances for validation: {distances}")
@@ -986,14 +962,14 @@ def validate_vwc_estimation(df_all, guide_dry, mapping_dry, ns=3000, **kwargs):
     for true_vwc in vwc_levels:
         print(f"Processing VWC: {true_vwc}%")
         for dist in distances:
-            # Filter for specific VWC and distance (broader tolerance)
+            # Filter for specific VWC and distance
             df_subset = df_all[
                 (np.abs(df_all['vwc'] - true_vwc) < 0.1) & 
-                (np.abs(df_all['distance'] - dist) < 0.1) &  # Increased tolerance
-                (df_all['antenna'] == 2)  # Use same antenna as training
+                (np.abs(df_all['distance'] - dist) < 0.1) &
+                (df_all['antenna'] == 2)
             ].copy()
             
-            if len(df_subset) < 2:  # Reduced requirement
+            if len(df_subset) < 2:
                 print(f"  Insufficient data for {true_vwc}% at {dist:.3f}m: {len(df_subset)} measurements")
                 continue
                 
@@ -1029,7 +1005,7 @@ def validate_vwc_estimation(df_all, guide_dry, mapping_dry, ns=3000, **kwargs):
     
     # Calculate validation metrics
     if len(results_df) > 0:
-        mae = np.mean(np.abs(results_df['estimated_vwc'] - results_df['true_vwc']))
+        mae  = np.mean(np.abs(results_df['estimated_vwc'] - results_df['true_vwc']))
         rmse = np.sqrt(np.mean((results_df['estimated_vwc'] - results_df['true_vwc'])**2))
         coverage = np.mean(results_df['coverage'])
         
@@ -1055,555 +1031,19 @@ def validate_vwc_estimation(df_all, guide_dry, mapping_dry, ns=3000, **kwargs):
         'metrics': validation_metrics
     }
 
-# Add these functions at the END of regression2_2.py, before the closing comment
-
-@torch.no_grad() 
-def estimate_vwc_bayesian(df_measurements, guide_dry, mapping_dry, ns=5000, **kwargs):
-    """
-    Fully Bayesian VWC estimation using posterior predictive distributions.
-    
-    This preserves the Bayesian nature of your inference pipeline by:
-    1. Sampling from the posterior of RFID model parameters
-    2. For each sample, computing the posterior predictive RSSI for dry soil
-    3. Computing attenuation for that sample
-    4. Converting attenuation to VWC using the quadratic model
-    5. Aggregating VWC samples to get posterior distribution
-    """
-    print(f"🧮 Starting Bayesian VWC estimation with {ns} samples...")
-    
-    # Get posterior predictive samples for dry soil at measurement locations
-    results_dry = posterior_predictive(
-        df_measurements, guide_dry, mapping_dry, 
-        ns=ns, return_full_samples=True, **kwargs
-    )
-    
-    # Extract samples: [ns, n_measurements]
-    y_samples_dry = results_dry['y'][3]  # Full sample tensor
-    
-    # Observed RSSI values
-    y_observed = torch.tensor(df_measurements['rssi'].values, dtype=torch.float32)
-    
-    # For each posterior sample, compute VWC
-    vwc_samples = []
-    attenuation_samples = []
-    
-    for i in range(ns):
-        # Get dry soil prediction for this posterior sample
-        if y_samples_dry.dim() == 2:
-            y_dry_sample = y_samples_dry[i]  # Shape: [n_measurements]
-        else:
-            y_dry_sample = y_samples_dry[i:i+1]
-        
-        # Compute attenuation for each measurement
-        attenuations = y_dry_sample - y_observed
-        
-        # Average attenuation across measurements (or use other aggregation)
-        if len(attenuations) > 1:
-            # You could also model spatial correlation here
-            mean_attenuation = attenuations.mean()
-        else:
-            mean_attenuation = attenuations[0]
-        
-        # Convert attenuation to VWC using quadratic model
-        # This step could also be made Bayesian with uncertainty in the coefficients
-        vwc_sample = solve_vwc_quadratic(mean_attenuation.item())
-        
-        vwc_samples.append(float(vwc_sample))
-        attenuation_samples.append(float(mean_attenuation))
-    
-    # Convert to posterior distribution
-    vwc_samples = torch.tensor(vwc_samples, dtype=torch.float32)
-    attenuation_samples = torch.tensor(attenuation_samples, dtype=torch.float32)
-    
-    # Compute Bayesian statistics
-    vwc_mean, vwc_lo, vwc_hi = improved_ci(vwc_samples.unsqueeze(-1))
-    atten_mean = attenuation_samples.mean()
-    
-    # Additional Bayesian diagnostics
-    vwc_std = vwc_samples.std()
-    vwc_median = torch.median(vwc_samples)
-    
-    # Probability that VWC > certain thresholds (useful for decision making)
-    prob_dry = (vwc_samples <= 2.0).float().mean()  # P(VWC ≤ 2%)
-    prob_wet = (vwc_samples >= 15.0).float().mean()  # P(VWC ≥ 15%)
-    
-    return {
-        'vwc_mean': vwc_mean.squeeze().item(),
-        'vwc_median': vwc_median.item(), 
-        'vwc_std': vwc_std.item(),
-        'vwc_lo': vwc_lo.squeeze().item(),
-        'vwc_hi': vwc_hi.squeeze().item(),
-        'vwc_samples': vwc_samples,  # Full posterior samples
-        'attenuation_mean': atten_mean.item(),
-        'attenuation_samples': attenuation_samples,
-        'probabilities': {
-            'dry_soil': prob_dry.item(),    # P(VWC ≤ 2%)
-            'wet_soil': prob_wet.item(),    # P(VWC ≥ 15%)
-        },
-        'n_measurements': len(df_measurements),
-        'n_posterior_samples': ns,
-        'method': 'bayesian_posterior_predictive'
-    }
-
-
-def estimate_vwc_hierarchical_bayesian(df_measurements, guide_dry, mapping_dry, 
-                                     ns=5000, include_quad_uncertainty=True, **kwargs):
-    """
-    Advanced Bayesian VWC estimation that also includes uncertainty in the 
-    VWC-attenuation relationship (quadratic coefficients).
-    """
-    print(f"🧮 Starting Hierarchical Bayesian VWC estimation...")
-    
-    # Your dry soil posterior predictive (same as before)
-    results_dry = posterior_predictive(
-        df_measurements, guide_dry, mapping_dry, 
-        ns=ns, return_full_samples=True, **kwargs
-    )
-    
-    y_samples_dry = results_dry['y'][3]
-    y_observed = torch.tensor(df_measurements['rssi'].values, dtype=torch.float32)
-    
-    vwc_samples = []
-    
-    # If including quadratic uncertainty, define priors for coefficients
-    if include_quad_uncertainty:
-        # Add uncertainty to your quadratic coefficients!
-        # Current: a = -0.0577, b = 2.2456, c = -0.5126
-        # Make them random variables:
-        a_prior = dist.Normal(-0.0577, 0.005)  # Small uncertainty around fitted value
-        b_prior = dist.Normal(2.2456, 0.05)   
-        c_prior = dist.Normal(-0.5126, 0.02)
-    
-    for i in range(ns):
-        # Dry soil prediction sample
-        if y_samples_dry.dim() == 2:
-            y_dry_sample = y_samples_dry[i]
-        else:
-            y_dry_sample = y_samples_dry[i:i+1]
-        
-        # Attenuation calculation
-        attenuations = y_dry_sample - y_observed
-        mean_attenuation = attenuations.mean().item()
-        
-        # Sample quadratic coefficients (if including uncertainty)
-        if include_quad_uncertainty:
-            a_sample = a_prior.sample().item()
-            b_sample = b_prior.sample().item() 
-            c_sample = c_prior.sample().item()
-            
-            # Solve quadratic with sampled coefficients
-            discriminant = b_sample**2 - 4*a_sample*(c_sample + mean_attenuation)
-            if discriminant >= 0:
-                vwc_sample = (-b_sample + np.sqrt(discriminant)) / (2*a_sample)
-                vwc_sample = np.clip(vwc_sample, 0, 100)
-            else:
-                vwc_sample = 0.0  # Fallback for negative discriminant
-        else:
-            # Use deterministic coefficients
-            vwc_sample = solve_vwc_quadratic(mean_attenuation)
-        
-        vwc_samples.append(float(vwc_sample))
-    
-    # Same posterior processing as before
-    vwc_samples = torch.tensor(vwc_samples, dtype=torch.float32)
-    vwc_mean, vwc_lo, vwc_hi = improved_ci(vwc_samples.unsqueeze(-1))
-    
-    return {
-        'vwc_mean': vwc_mean.squeeze().item(),
-        'vwc_lo': vwc_lo.squeeze().item(),
-        'vwc_hi': vwc_hi.squeeze().item(),
-        'vwc_samples': vwc_samples,
-        'vwc_std': vwc_samples.std().item(),
-        'n_measurements': len(df_measurements),
-        'method': 'hierarchical_bayesian',
-        'quad_uncertainty_included': include_quad_uncertainty
-    }
-
-
-def validate_vwc_estimation_fully_bayesian(df_all, guide_dry, mapping_dry, ns=3000, **kwargs):
-    """
-    Comprehensive VWC validation using fully Bayesian estimation.
-    """
-    print("🚀 Starting FULLY BAYESIAN VWC validation...")
-    
-    unique_combos = df_all.groupby(['vwc', 'distance', 'frequencyMHz']).size().reset_index(name='count')
-    print(f"📊 Found {len(unique_combos)} unique combinations")
-    
-    all_results = []
-    failed_tests = 0
-    
-    for idx, combo in unique_combos.iterrows():
-        vwc_true = combo['vwc']
-        distance = combo['distance'] 
-        frequency = combo['frequencyMHz']
-        
-        # Get test data
-        test_data = df_all[
-            (df_all['vwc'] == vwc_true) & 
-            (np.abs(df_all['distance'] - distance) < 0.005) &
-            (np.abs(df_all['frequencyMHz'] - frequency) < 0.1)
-        ].copy()
-        
-        if len(test_data) == 0:
-            continue
-            
-        try:
-            # USE BAYESIAN ESTIMATION
-            vwc_result = estimate_vwc_bayesian(
-                test_data, guide_dry, mapping_dry,
-                target_distance=distance, ns=ns, **kwargs
-            )
-            
-            # Extract results
-            vwc_est = vwc_result['vwc_mean']
-            vwc_lo = vwc_result['vwc_lo'] 
-            vwc_hi = vwc_result['vwc_hi']
-            vwc_std = vwc_result['vwc_std']
-            
-            error = abs(vwc_est - vwc_true)
-            coverage = 1 if (vwc_lo <= vwc_true <= vwc_hi) else 0
-            ci_width = vwc_hi - vwc_lo
-            
-            # Store enhanced results
-            all_results.append({
-                'true_vwc': vwc_true,
-                'estimated_vwc': vwc_est,
-                'vwc_std': vwc_std,  # Posterior standard deviation
-                'vwc_lo': vwc_lo,
-                'vwc_hi': vwc_hi, 
-                'error': error,
-                'coverage': coverage,
-                'ci_width': ci_width,
-                'distance': distance,
-                'frequency': frequency,
-                'prob_dry': vwc_result['probabilities']['dry_soil'],
-                'prob_wet': vwc_result['probabilities']['wet_soil'],
-                'n_measurements': len(test_data),
-                'n_posterior_samples': ns,
-                'combo_id': f"VWC{vwc_true}_D{distance:.3f}_F{frequency:.1f}"
-            })
-            
-        except Exception as e:
-            failed_tests += 1
-            print(f"❌ Failed: VWC={vwc_true}%, D={distance:.3f}m, F={frequency:.1f}MHz")
-            continue
-            
-        if (idx + 1) % 50 == 0:
-            print(f"Progress: {idx + 1}/{len(unique_combos)} ({100*(idx+1)/len(unique_combos):.1f}%)")
-    
-    # Process results
-    results_df = pd.DataFrame(all_results)
-    
-    if len(results_df) > 0:
-        # Enhanced metrics that emphasize the Bayesian nature
-        metrics = {
-            'total_tests': len(results_df),
-            'failed_tests': failed_tests,
-            'success_rate': len(results_df) / (len(results_df) + failed_tests) * 100,
-            'mae': results_df['error'].mean(),
-            'rmse': np.sqrt((results_df['error']**2).mean()),
-            'coverage': results_df['coverage'].mean() * 100,
-            'mean_posterior_std': results_df['vwc_std'].mean(),  # Average posterior uncertainty
-            'mean_ci_width': results_df['ci_width'].mean(),
-            'within_1_percent': (results_df['error'] <= 1.0).mean() * 100,
-            'within_2_percent': (results_df['error'] <= 2.0).mean() * 100,
-            'within_5_percent': (results_df['error'] <= 5.0).mean() * 100,
-            'method': 'fully_bayesian_posterior_predictive'
-        }
-        
-        print(f"\n🎯 === BAYESIAN VWC VALIDATION RESULTS ===")
-        print(f"Method: Fully Bayesian Posterior Predictive")
-        print(f"Total tests: {metrics['total_tests']}")
-        print(f"Success rate: {metrics['success_rate']:.1f}%")
-        print(f"MAE: {metrics['mae']:.2f}%")
-        print(f"RMSE: {metrics['rmse']:.2f}%") 
-        print(f"Coverage: {metrics['coverage']:.1f}%")
-        print(f"Mean Posterior Std: {metrics['mean_posterior_std']:.2f}%")
-        print(f"Within ±1%: {metrics['within_1_percent']:.1f}%")
-        print(f"Within ±2%: {metrics['within_2_percent']:.1f}%")
-        print(f"Within ±5%: {metrics['within_5_percent']:.1f}%")
-        
-        return {
-            'results_df': results_df,
-            'metrics': metrics
-        }
-    else:
-        return {'error': 'No valid Bayesian comparisons found'}
-# Replace the existing validate_vwc_estimation function with this enhanced version
-
-# Add this debugging function to regression2_2.py
-
-@torch.no_grad()
-def estimate_vwc_bayesian_debug(df_measurements, guide_dry, mapping_dry, ns=5000, **kwargs):
-    """
-    Debug version of Bayesian VWC estimation with detailed error reporting.
-    """
-    print(f"🔍 DEBUG: Starting Bayesian estimation with {len(df_measurements)} measurements...")
-    
-    try:
-        # Step 1: Check input data
-        print(f"   Input data shape: {df_measurements.shape}")
-        print(f"   RSSI range: {df_measurements['rssi'].min():.1f} to {df_measurements['rssi'].max():.1f}")
-        print(f"   Distance range: {df_measurements['distance'].min():.3f} to {df_measurements['distance'].max():.3f}")
-        
-        # Step 2: Try posterior predictive
-        print("   Attempting posterior predictive...")
-        results_dry = posterior_predictive(
-            df_measurements, guide_dry, mapping_dry, 
-            ns=ns, return_full_samples=True, **kwargs
-        )
-        print("   ✅ Posterior predictive successful")
-        
-        # Step 3: Check results structure
-        print(f"   Results keys: {list(results_dry.keys())}")
-        y_samples_dry = results_dry['y'][3]  # Full sample tensor
-        print(f"   Y samples shape: {y_samples_dry.shape}")
-        
-        # Step 4: Check observed data
-        y_observed = torch.tensor(df_measurements['rssi'].values, dtype=torch.float32)
-        print(f"   Observed RSSI shape: {y_observed.shape}")
-        print(f"   Observed RSSI: {y_observed}")
-        
-        # Step 5: Try one sample calculation
-        if y_samples_dry.dim() == 2:
-            y_dry_sample = y_samples_dry[0]  # First sample
-        else:
-            y_dry_sample = y_samples_dry[0:1]
-        
-        print(f"   First dry sample: {y_dry_sample}")
-        
-        # Calculate attenuation
-        attenuations = y_dry_sample - y_observed
-        print(f"   Attenuations: {attenuations}")
-        
-        if len(attenuations) > 1:
-            mean_attenuation = attenuations.mean()
-        else:
-            mean_attenuation = attenuations[0]
-        
-        print(f"   Mean attenuation: {mean_attenuation}")
-        
-        # Try VWC calculation
-        vwc_sample = solve_vwc_quadratic(mean_attenuation.item())
-        print(f"   VWC sample: {vwc_sample}")
-        
-        return {
-            'status': 'success',
-            'debug_info': {
-                'n_measurements': len(df_measurements),
-                'y_samples_shape': y_samples_dry.shape,
-                'mean_attenuation': float(mean_attenuation),
-                'vwc_sample': float(vwc_sample)
-            }
-        }
-        
-    except Exception as e:
-        print(f"   ❌ ERROR: {str(e)}")
-        print(f"   Error type: {type(e).__name__}")
-        import traceback
-        traceback.print_exc()
-        
-        return {
-            'status': 'failed',
-            'error': str(e),
-            'error_type': type(e).__name__
-        }
-
-
-# Simplified working version
-@torch.no_grad()
-def estimate_vwc_bayesian_simple(df_measurements, guide_dry, mapping_dry, ns=1000, **kwargs):
-    """
-    Simplified Bayesian VWC estimation that should work.
-    """
-    print(f"🧮 Starting SIMPLE Bayesian VWC estimation with {ns} samples...")
-    
-    # Get posterior predictive samples for dry soil
-    results_dry = posterior_predictive(
-        df_measurements, guide_dry, mapping_dry, 
-        ns=ns, return_full_samples=True, **kwargs
-    )
-    
-    # Extract the mean and samples
-    y_mean_dry, y_lo_dry, y_hi_dry, y_samples_dry = results_dry['y']
-    
-    # Observed RSSI values
-    y_observed = torch.tensor(df_measurements['rssi'].values, dtype=torch.float32)
-    
-    # Calculate VWC for each posterior sample
-    vwc_samples = []
-    
-    for i in range(ns):
-        try:
-            # Get prediction sample for this iteration
-            if y_samples_dry.dim() == 2:  # [ns, n_measurements]
-                y_pred_sample = y_samples_dry[i]
-            else:  # [ns] single measurement
-                y_pred_sample = y_samples_dry[i:i+1]
-            
-            # Calculate attenuation (dry prediction - observed)
-            if len(y_observed) > 1:
-                # Multiple measurements - use means
-                attenuation = y_pred_sample.mean() - y_observed.mean()
-            else:
-                # Single measurement
-                attenuation = y_pred_sample[0] - y_observed[0]
-            
-            # Convert to scalar
-            atten_val = attenuation.item() if hasattr(attenuation, 'item') else float(attenuation)
-            
-            # Convert attenuation to VWC using quadratic model
-            vwc_val = solve_vwc_quadratic(atten_val)
-            
-            # Ensure valid VWC range
-            vwc_val = np.clip(vwc_val, 0, 100)
-            
-            vwc_samples.append(vwc_val)
-            
-        except Exception as e:
-            # Skip failed samples
-            continue
-    
-    if len(vwc_samples) == 0:
-        raise ValueError("No valid VWC samples generated")
-    
-    # Convert to tensor and compute statistics
-    vwc_tensor = torch.tensor(vwc_samples, dtype=torch.float32)
-    vwc_mean, vwc_lo, vwc_hi = improved_ci(vwc_tensor.unsqueeze(-1))
-    
-    # Calculate some basic probabilities
-    prob_dry = (vwc_tensor <= 2.0).float().mean()
-    prob_wet = (vwc_tensor >= 15.0).float().mean()
-    
-    return {
-        'vwc_mean': vwc_mean.squeeze().item(),
-        'vwc_lo': vwc_lo.squeeze().item(),
-        'vwc_hi': vwc_hi.squeeze().item(),
-        'vwc_std': vwc_tensor.std().item(),
-        'vwc_samples': vwc_tensor,
-        'probabilities': {
-            'dry_soil': prob_dry.item(),
-            'wet_soil': prob_wet.item(),
-        },
-        'n_measurements': len(df_measurements),
-        'n_posterior_samples': len(vwc_samples),
-        'method': 'simple_bayesian'
-    }
-
-# Replace the validation function in regression2_2.py
-
-def validate_vwc_estimation_working(df_all, guide_dry, mapping_dry, ns=1000, **kwargs):
-    """
-    Working VWC validation using simplified Bayesian estimation.
-    """
-    print("🚀 Starting WORKING Bayesian VWC validation...")
-    
-    unique_combos = df_all.groupby(['vwc', 'distance', 'frequencyMHz']).size().reset_index(name='count')
-    print(f"📊 Found {len(unique_combos)} unique combinations")
-    
-    all_results = []
-    failed_tests = 0
-    
-    # Test first 20 combinations to debug
-    test_limit = min(20, len(unique_combos))
-    print(f"🔬 Testing first {test_limit} combinations for debugging...")
-    
-    for idx, combo in unique_combos.iterrows():
-        if idx >= test_limit:  # Limit for debugging
-            break
-            
-        vwc_true = combo['vwc']
-        distance = combo['distance'] 
-        frequency = combo['frequencyMHz']
-        
-        # Get test data
-        test_data = df_all[
-            (df_all['vwc'] == vwc_true) & 
-            (np.abs(df_all['distance'] - distance) < 0.005) &
-            (np.abs(df_all['frequencyMHz'] - frequency) < 0.1)
-        ].copy()
-        
-        if len(test_data) == 0:
-            continue
-            
-        print(f"\n🧪 Testing VWC={vwc_true}%, D={distance:.3f}m, F={frequency:.1f}MHz")
-        
-        try:
-            # First try debug version
-            debug_result = estimate_vwc_bayesian_debug(
-                test_data, guide_dry, mapping_dry, ns=100, **kwargs
-            )
-            
-            if debug_result['status'] == 'success':
-                # Now try the working version
-                vwc_result = estimate_vwc_bayesian_simple(
-                    test_data, guide_dry, mapping_dry, ns=ns, **kwargs
-                )
-                
-                # Store results
-                vwc_est = vwc_result['vwc_mean']
-                vwc_lo = vwc_result['vwc_lo'] 
-                vwc_hi = vwc_result['vwc_hi']
-                
-                error = abs(vwc_est - vwc_true)
-                coverage = 1 if (vwc_lo <= vwc_true <= vwc_hi) else 0
-                ci_width = vwc_hi - vwc_lo
-                
-                all_results.append({
-                    'true_vwc': vwc_true,
-                    'estimated_vwc': vwc_est,
-                    'vwc_std': vwc_result['vwc_std'],
-                    'vwc_lo': vwc_lo,
-                    'vwc_hi': vwc_hi, 
-                    'error': error,
-                    'coverage': coverage,
-                    'ci_width': ci_width,
-                    'distance': distance,
-                    'frequency': frequency,
-                    'n_measurements': len(test_data),
-                    'combo_id': f"VWC{vwc_true}_D{distance:.3f}_F{frequency:.1f}"
-                })
-                
-                print(f"   ✅ Success: Est={vwc_est:.1f}%, True={vwc_true}%, Error={error:.2f}%")
-            else:
-                print(f"   ❌ Debug failed: {debug_result['error']}")
-                failed_tests += 1
-                
-        except Exception as e:
-            failed_tests += 1
-            print(f"   ❌ Exception: {str(e)}")
-            continue
-    
-    # Process results
-    results_df = pd.DataFrame(all_results)
-    
-    if len(results_df) > 0:
-        metrics = {
-            'total_tests': len(results_df),
-            'failed_tests': failed_tests,
-            'mae': results_df['error'].mean(),
-            'rmse': np.sqrt((results_df['error']**2).mean()),
-            'coverage': results_df['coverage'].mean() * 100,
-            'method': 'working_bayesian_debug'
-        }
-        
-        print(f"\n🎯 === WORKING BAYESIAN RESULTS ===")
-        print(f"Successful tests: {metrics['total_tests']}")
-        print(f"Failed tests: {metrics['failed_tests']}")
-        print(f"MAE: {metrics['mae']:.2f}%")
-        print(f"RMSE: {metrics['rmse']:.2f}%")
-        print(f"Coverage: {metrics['coverage']:.1f}%")
-        
-        return {
-            'results_df': results_df,
-            'metrics': metrics
-        }
-    else:
-        return {'error': 'All tests failed - check debug output above'}
 
 def validate_vwc_estimation_comprehensive(df_all, guide_dry, mapping_dry, ns=3000, **kwargs):
     """
     Comprehensive VWC estimation validation with extensive test cases.
+
+    Parameters:
+        - df_all        [pd.DataFrame] : Dataframe containing all measurements with known VWC.
+        - guide_dry     [AutoNormal]   : Trained variational guide for dry soil model.
+        - mapping_dry   [dict]         : Metadata including mappings for dry soil model.
+        - ns            [int]          : Number of posterior samples to draw.
+
+    Returns:
+        - dict : Dictionary containing validation results and metrics.
     """
     # Get unique VWC levels and distances
     vwc_levels = sorted(df_all['vwc'].unique())
@@ -1614,7 +1054,7 @@ def validate_vwc_estimation_comprehensive(df_all, guide_dry, mapping_dry, ns=300
     print(f"📊 Available distances: {len(available_distances)} points ({available_distances[0]:.3f} - {available_distances[-1]:.3f}m)")
     print(f"📊 Available frequencies: {frequencies}")
     
-    # Test scenarios: More comprehensive coverage
+    # Test scenarios
     test_scenarios = []
     
     # Scenario 1: Regular distance sampling for each VWC
@@ -1624,13 +1064,13 @@ def validate_vwc_estimation_comprehensive(df_all, guide_dry, mapping_dry, ns=300
             test_scenarios.append({
                 'vwc': vwc,
                 'distance': dist,
-                'frequency': None,  # All frequencies
+                'frequency': None,
                 'description': f'Regular sampling: {vwc}% at {dist:.3f}m'
             })
     
-    # Scenario 2: Close-range tests (challenging)
+    # Scenario 2: Close-range tests
     close_distances = [d for d in available_distances if d < 1.5][:5]
-    for vwc in [0, 8, 16]:  # Sample VWC levels
+    for vwc in [0, 8, 16]:
         for dist in close_distances:
             test_scenarios.append({
                 'vwc': vwc,
@@ -1654,7 +1094,7 @@ def validate_vwc_estimation_comprehensive(df_all, guide_dry, mapping_dry, ns=300
     for freq in frequencies:
         middle_distances = available_distances[len(available_distances)//3:2*len(available_distances)//3:3]
         for vwc in [4, 8, 16]:
-            for dist in middle_distances[:2]:  # Limit to 2 distances per frequency
+            for dist in middle_distances[:2]:
                 test_scenarios.append({
                     'vwc': vwc,
                     'distance': dist,
@@ -1664,7 +1104,7 @@ def validate_vwc_estimation_comprehensive(df_all, guide_dry, mapping_dry, ns=300
     
     # Scenario 5: High VWC stress tests
     high_vwc_levels = [v for v in vwc_levels if v >= 16]
-    stress_distances = available_distances[::8]  # Sparse sampling
+    stress_distances = available_distances[::8]
     for vwc in high_vwc_levels:
         for dist in stress_distances:
             test_scenarios.append({
@@ -1674,14 +1114,13 @@ def validate_vwc_estimation_comprehensive(df_all, guide_dry, mapping_dry, ns=300
                 'description': f'High VWC stress: {vwc}% at {dist:.3f}m'
             })
     
-    # Scenario 6: Multiple measurements at same point (robustness test)
+    # Scenario 6: Multiple measurements at same point
     robust_test_points = [
         (4.0, available_distances[len(available_distances)//4]),
         (12.0, available_distances[len(available_distances)//2]),
         (20.0, available_distances[3*len(available_distances)//4])
     ]
     for vwc, dist in robust_test_points:
-        # Add multiple entries to test consistency
         for i in range(3):
             test_scenarios.append({
                 'vwc': vwc,
@@ -1699,11 +1138,10 @@ def validate_vwc_estimation_comprehensive(df_all, guide_dry, mapping_dry, ns=300
         if i % 50 == 0:  # Progress indicator
             print(f"Progress: {i}/{len(test_scenarios)} ({100*i/len(test_scenarios):.1f}%)")
         
-        # Build filter conditions
         conditions = (
             (np.abs(df_all['vwc'] - scenario['vwc']) < 0.1) & 
-            (np.abs(df_all['distance'] - scenario['distance']) < 0.05) &  # Tighter tolerance
-            (df_all['antenna'] == 2)  # Use same antenna as training
+            (np.abs(df_all['distance'] - scenario['distance']) < 0.05) &
+            (df_all['antenna'] == 2)
         )
         
         if scenario['frequency'] is not None:
@@ -1711,7 +1149,7 @@ def validate_vwc_estimation_comprehensive(df_all, guide_dry, mapping_dry, ns=300
         
         df_subset = df_all[conditions].copy()
         
-        if len(df_subset) < 1:  # More lenient requirement
+        if len(df_subset) < 1:
             failed_tests += 1
             continue
             
